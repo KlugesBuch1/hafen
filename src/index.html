@@ -30,7 +30,11 @@ article { background: var(--card); border: 1px solid var(--line); border-radius:
 .running::before, .unhealthy::before { background: currentColor; }
 .error { color: var(--red); overflow-wrap: anywhere; white-space: pre-wrap; margin: .5rem 0 0; }
 .error:empty { display: none; }
-a { color: var(--accent); }
+.buttons { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+button { min-height: 2.25rem; padding: 0 .85rem; border: 1px solid var(--line); border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -45,21 +49,46 @@ a { color: var(--accent); }
       <span class="status"></span>
     </div>
     <p class="error state-error"></p>
+    <div class="buttons">
+      <button data-action="start">Start</button>
+      <button data-action="stop">Stop</button>
+      <button data-action="restart">Restart</button>
+    </div>
+    <p class="error action-error" role="alert"></p>
   </article>
 </template>
 <script>
 const $ = (selector, root = document) => root.querySelector(selector);
 const cards = new Map();
 
-async function api(path) {
-  const response = await fetch("/api" + path);
-  if (!response.ok) throw new Error(await response.text() || response.statusText);
-  return response.json();
+async function api(path, method = "GET") {
+  const response = await fetch("/api" + path, { method });
+  const text = await response.text();
+  if (!response.ok) throw new Error(text || response.statusText);
+  return text && JSON.parse(text);
+}
+
+async function run(card, name, action) {
+  setBusy(card, true);
+  try {
+    await api(`/apps/${name}/${action}`, "POST");
+    await refresh();
+  } catch (e) {
+    setBusy(card, false);
+    $(".action-error", card).textContent = e.message;
+  }
+}
+
+function setBusy(card, busy) {
+  for (const button of card.querySelectorAll("[data-action]")) button.disabled = busy;
 }
 
 function createCard(name) {
   const card = $("#app").content.cloneNode(true).firstElementChild;
   $("h2", card).textContent = name;
+  for (const button of card.querySelectorAll("[data-action]")) {
+    button.onclick = () => run(card, name, button.dataset.action);
+  }
   $("#apps").append(card);
   cards.set(name, card);
   return card;
@@ -68,9 +97,11 @@ function createCard(name) {
 function render(app) {
   const card = cards.get(app.name) ?? createCard(app.name);
   const status = $(".status", card);
-  status.textContent = app.status ?? "unknown";
+  status.textContent = (app.status ?? "unknown") + (app.running ? `, ${app.action} in progress` : "");
   status.className = "status " + (app.status ?? "");
   $(".state-error", card).textContent = app.error ?? "";
+  $(".action-error", card).textContent = app.action_error ?? "";
+  setBusy(card, app.running);
 }
 
 async function refresh() {
