@@ -53,6 +53,17 @@ pub async fn serve() -> Result<Serve, String> {
     parse(&output).map_err(|e| format!("unexpected tailscale output: {e}"))
 }
 
+pub async fn ip() -> Option<String> {
+    let output = capture(Path::new("."), "tailscale", &["ip", "-4"])
+        .await
+        .ok()?;
+    output
+        .lines()
+        .next()
+        .map(|ip| ip.trim().to_string())
+        .filter(|ip| !ip.is_empty())
+}
+
 fn parse(output: &str) -> serde_json::Result<Serve> {
     // it prints null while nothing is served
     Ok(serde_json::from_str::<Option<Serve>>(output)?.unwrap_or_default())

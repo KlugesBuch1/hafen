@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    net::{IpAddr, UdpSocket},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -99,6 +100,7 @@ struct AppInfo {
     port: u16,
     status: Option<Status>,
     containers: Vec<String>,
+    local_only: bool,
     error: Option<String>,
     https: Https,
     action: String,
@@ -127,6 +129,15 @@ fn find(apps: &Apps, name: &str) -> Result<Arc<Entry>, Error> {
     entry.ok_or((StatusCode::NOT_FOUND, "no such app".into()))
 }
 
+/// Address of this PC in the home network. Connecting a udp socket only picks the route, nothing is sent.
+fn network_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    socket.connect(("8.8.8.8", 53)).ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    // with an exit node the route goes through tailscale, which has its own line
+    matches!(ip, IpAddr::V4(ip) if ip.is_private()).then_some(ip)
+}
+
 async fn usage() -> Result<Json<Stats>, Error> {
     stats()
         .await
@@ -145,9 +156,9 @@ fn begin(entry: &Entry, action: &str) -> Result<(), Error> {
 }
 
 async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
-    let (status, containers, error) = match status(&entry.app).await {
-        Ok((status, containers)) => (Some(status), containers, None),
-        Err(error) => (None, vec![], Some(error)),
+    let (state, error) = match status(&entry.app).await {
+        Ok(state) => (Some(state), None),
+        Err(error) => (None, Some(error)),
     };
     let https = match &*serve {
         Ok(serve) => tailscale::https(serve, &entry.app),
@@ -160,8 +171,9 @@ async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
     AppInfo {
         name: entry.app.name.clone(),
         port: entry.app.port,
-        status,
-        containers,
+        local_only: state.as_ref().is_some_and(|state| state.local_only),
+        status: state.as_ref().map(|state| state.status),
+        containers: state.map(|state| state.containers).unwrap_or_default(),
         error,
         https,
         action: job.action,
@@ -175,6 +187,9 @@ struct AppList {
     apps: Vec<AppInfo>,
     error: Option<String>,
     local: bool,
+    /// Where other devices reach this PC.
+    tailscale_ip: Option<String>,
+    network_ip: Option<IpAddr>,
 }
 
 async fn list(
@@ -182,7 +197,8 @@ async fn list(
     Extension(IsLocal(local)): Extension<IsLocal>,
 ) -> Json<AppList> {
     let (entries, error) = apps.entries();
-    let serve = Arc::new(tailscale::serve().await);
+    let (serve, tailscale_ip) = tokio::join!(tailscale::serve(), tailscale::ip());
+    let serve = Arc::new(serve);
     let infos = entries
         .iter()
         .map(|entry| info(entry.clone(), serve.clone()));
@@ -192,6 +208,8 @@ async fn list(
         apps: infos,
         error,
         local,
+        tailscale_ip,
+        network_ip: network_ip(),
     })
 }
 
