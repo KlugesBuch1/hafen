@@ -60,6 +60,9 @@ impl Job {
         let mut child = Command::new(&step[0])
             .args(&step[1..])
             .current_dir(folder)
+            // a login prompt nobody sees would block the app forever
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

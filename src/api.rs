@@ -93,6 +93,11 @@ fn steps(action: &str) -> Option<Vec<Step>> {
         "start" => vec![step(&["docker", "compose", "up", "-d"])],
         "stop" => vec![step(&["docker", "compose", "stop"])],
         "restart" => vec![step(&["docker", "compose", "up", "-d", "--force-recreate"])],
+        "update" => vec![
+            step(&["git", "pull", "--ff-only"]),
+            step(&["docker", "compose", "build", "--pull"]),
+            step(&["docker", "compose", "up", "-d"]),
+        ],
         _ => return None,
     })
 }
