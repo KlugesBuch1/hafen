@@ -44,6 +44,7 @@ button:disabled { opacity: .45; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 a { color: var(--accent); }
 form { display: grid; gap: .6rem; margin-top: .75rem; }
+#login { max-width: 20rem; margin: 0 0 1rem; }
 .vars { display: contents; }
 .var { display: grid; grid-template-columns: minmax(8rem, 2fr) minmax(0, 3fr) 4.5rem; gap: .5rem; align-items: center; }
 .var label { font: .875rem ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
@@ -60,7 +61,16 @@ pre { max-height: 22rem; overflow: auto; margin: .75rem 0 0; padding: .75rem; ba
 </style>
 </head>
 <body>
-<header><h1>Hafen</h1></header>
+<header>
+  <h1>Hafen</h1>
+  <button id="logout" hidden>Log out</button>
+</header>
+<form id="login" hidden>
+  <input type="text" name="username" value="hafen" autocomplete="username" hidden>
+  <label for="password">Password</label>
+  <input id="password" type="password" autocomplete="current-password" required>
+  <button class="primary">Log in</button>
+</form>
 <p id="error" class="error" role="alert"></p>
 <main id="apps"></main>
 <template id="var">
@@ -115,9 +125,37 @@ async function api(path, method = "GET", body) {
   const headers = body ? { "content-type": "application/json" } : {};
   const response = await fetch("/api" + path, { method, headers, body: body && JSON.stringify(body) });
   const text = await response.text();
+  if (response.status === 401) showLogin(true);
   if (!response.ok) throw new Error(text || response.statusText);
   return text && JSON.parse(text);
 }
+
+function showLogin(show) {
+  if ($("#login").hidden === !show) return;
+  $("#login").hidden = !show;
+  $("#logout").hidden = show;
+  if (!show) return;
+  cards.clear();
+  $("#apps").replaceChildren();
+  $("#password").focus();
+}
+
+$("#login").onsubmit = async (event) => {
+  event.preventDefault();
+  try {
+    await api("/login", "POST", { password: $("#password").value });
+    showLogin(false);
+    await refresh();
+  } catch (e) {
+    $("#error").textContent = e.message;
+  }
+  $("#password").value = "";
+};
+
+$("#logout").onclick = async () => {
+  await api("/logout", "POST");
+  showLogin(true);
+};
 
 async function run(card, name, action) {
   setBusy(card, true);
@@ -286,11 +324,13 @@ function render(app) {
 }
 
 async function refresh() {
+  if (!$("#login").hidden) return;
   try {
     (await api("/apps")).forEach(render);
+    $("#logout").hidden = false;
     $("#error").textContent = "";
   } catch (e) {
-    $("#error").textContent = "Can't load the apps: " + e.message;
+    $("#error").textContent = $("#login").hidden ? "Can't load the apps: " + e.message : "";
   }
 }
 

@@ -11,9 +11,15 @@ use std::{
     env,
     path::{Path, PathBuf},
     process,
+    sync::Arc,
 };
 
-use axum::{response::Html, routing::get};
+use auth::Auth;
+use axum::{
+    Router, middleware,
+    response::Html,
+    routing::{get, post},
+};
 use config::Config;
 use tokio::net::TcpListener;
 
@@ -47,9 +53,15 @@ async fn start() -> Result<(), String> {
 
 async fn serve(path: &Path) -> Result<(), String> {
     let config = Config::load(path)?;
+    let auth = Arc::new(Auth::load(&path.with_file_name("hafen.password"))?);
     let port = config.port;
-    let app = api::router(config, path.with_file_name("backups"))
-        .route("/", get(async || Html(include_str!("index.html"))));
+    let app = Router::new()
+        .route("/", get(async || Html(include_str!("index.html"))))
+        .route("/api/login", post(auth::login))
+        .route("/api/logout", post(auth::logout))
+        .with_state(auth.clone())
+        .merge(api::router(config, path.with_file_name("backups")))
+        .layer(middleware::from_fn_with_state(auth, auth::guard));
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| format!("port {port}: {e}"))?;
