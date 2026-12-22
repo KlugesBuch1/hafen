@@ -71,12 +71,14 @@ article form { flex: 1; padding: .75rem 2px 0; overflow: auto; }
 section { max-width: 34rem; }
 section form { margin-top: 1rem; }
 .row { display: flex; align-items: center; gap: .5rem; }
+.ports { display: grid; grid-template-columns: 1fr 1fr 5rem; gap: .3rem .5rem; }
+.ports > :nth-child(3) { grid-row: 2; }
 .vars { display: contents; }
 .var { display: grid; grid-template-columns: minmax(8rem, 2fr) minmax(0, 3fr) 4.5rem; gap: .5rem; align-items: center; }
 .var label { font: .875rem var(--mono); overflow-wrap: anywhere; }
 .show { padding: 0; }
-input { width: 100%; min-width: 0; min-height: 2.125rem; padding: 0 .6rem; border: 1px solid var(--line); border-radius: 5px; background: var(--field); color: inherit; font: .875rem var(--mono); }
-section input { font-family: inherit; }
+input, select { width: 100%; min-width: 0; min-height: 2.125rem; padding: 0 .6rem; border: 1px solid var(--line); border-radius: 5px; background: var(--field); color: inherit; font: .875rem var(--mono); }
+section input, select { font-family: inherit; }
 #login { position: fixed; inset: 0; z-index: 1; place-content: center; grid-template-columns: min(18rem, 90vw); background: var(--bg); }
 
 @media (max-width: 42rem) {
@@ -121,10 +123,18 @@ section input { font-family: inherit; }
       </div>
       <label for="add-name">Name</label>
       <input id="add-name" name="name" pattern="[A-Za-z0-9_\-]+" title="Letters, digits, - and _" required>
-      <label for="add-port">Local port</label>
-      <input id="add-port" name="port" type="number" min="1" max="65535" required>
-      <label for="add-https">HTTPS port, a different one for each app</label>
-      <input id="add-https" name="https_port" type="number" min="1" max="65535" required>
+      <div id="add-choice" hidden>
+        <label for="add-published">Port of the web page</label>
+        <select id="add-published"></select>
+      </div>
+      <div class="ports">
+        <label for="add-port">Local port</label>
+        <label for="add-https">HTTPS port</label>
+        <input id="add-port" name="port" type="number" min="1" max="65535" required>
+        <input id="add-https" name="https_port" type="number" min="1" max="65535" required>
+        <button type="button" id="auto-ports">Auto</button>
+      </div>
+      <p id="add-note" class="hint" role="status"></p>
       <button class="primary">Add</button>
       <p class="error" role="alert"></p>
     </form>
@@ -287,22 +297,68 @@ $("#pick-folder").onclick = async () => {
   const folder = await api("/local/folder", "POST");
   if (!folder) return;
   addForm.elements.folder.value = folder;
+  showChoice([]);
   addForm.elements.name.value ||= folder.split(/[\\/]/).pop().replace(/[^A-Za-z0-9_-]+/g, "-");
 };
 
-addForm.onsubmit = async (event) => {
-  event.preventDefault();
-  const app = Object.fromEntries(new FormData(addForm));
-  app.port = Number(app.port);
-  app.https_port = Number(app.https_port);
+const published = $("#add-published");
+addForm.elements.folder.oninput = () => showChoice([]);
+
+// only asked if the compose file publishes more than one port
+function showChoice(ports) {
+  const label = ({ service, target, port }) => `${service}: ${target}` + (port ? `, now on ${port}` : "");
+  const options = ports.map((port) => new Option(label(port), JSON.stringify([port.service, port.target])));
+  published.replaceChildren(new Option("Choose one", ""), ...options);
+  $("#add-choice").hidden = ports.length < 2;
+  $("#add-note").textContent = "";
+}
+
+function choice() {
+  const [service, target] = published.value ? JSON.parse(published.value) : [];
+  return { folder: addForm.elements.folder.value, service, target };
+}
+
+async function suggestPorts() {
+  const button = $("#auto-ports");
+  button.disabled = true;
+  $(".error", addForm).textContent = "";
   try {
-    await api("/local/app", "POST", app);
-    addForm.reset();
-    await refresh();
-    cards.get(app.name)?.button.click();
+    const old = published.value;
+    const suggestion = await api("/local/ports", "POST", choice());
+    showChoice(suggestion.published);
+    published.value = old;
+    if (published.selectedIndex < 0) published.value = "";
+    addForm.elements.port.value = suggestion.port ?? "";
+    addForm.elements.https_port.value = suggestion.https_port;
+    $("#add-note").textContent = suggestion.note ?? "";
   } catch (e) {
     $(".error", addForm).textContent = e.message;
   }
+  button.disabled = false;
+}
+
+$("#auto-ports").onclick = suggestPorts;
+published.onchange = suggestPorts;
+
+addForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const { name, port, https_port } = addForm.elements;
+  const app = { ...choice(), name: name.value, port: Number(port.value), https_port: Number(https_port.value) };
+  const button = $(".primary", addForm);
+  button.disabled = true;
+  $(".error", addForm).textContent = "";
+  try {
+    const note = await api("/local/app", "POST", app);
+    addForm.reset();
+    showChoice([]);
+    await refresh();
+    const card = cards.get(app.name);
+    card?.button.click();
+    if (note && card) append($(".output", card.view), [note]);
+  } catch (e) {
+    $(".error", addForm).textContent = e.message;
+  }
+  button.disabled = false;
 };
 
 function createCard(name) {
