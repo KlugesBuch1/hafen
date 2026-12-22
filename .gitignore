@@ -1,0 +1,8 @@
+/target
+/hafen.toml
+/hafen.password
+/backups
+.env
+.env.*
+*.exe
+*.log
