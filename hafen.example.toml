@@ -1,0 +1,16 @@
+# port hafen itself listens on, always on 127.0.0.1
+port = 4700
+
+# one block per app. the folder needs a compose file and can be relative to this file.
+# single quotes, so backslashes work as they are
+[[apps]]
+name = "whoami"
+folder = 'C:\apps\whoami'
+port = 3000
+https_port = 8443
+
+[[apps]]
+name = "notes"
+folder = '..\notes'
+port = 3001
+https_port = 8444
