@@ -20,8 +20,10 @@ pub struct App {
     pub https_port: u16,
 }
 
+pub const DEFAULT_PORT: u16 = 4700;
+
 fn default_port() -> u16 {
-    4700
+    DEFAULT_PORT
 }
 
 impl Config {

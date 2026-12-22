@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
     fs,
-    path::Path,
+    io::ErrorKind,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -23,56 +24,79 @@ use tokio::{task::spawn_blocking, time::sleep};
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct Auth {
-    hash: String,
-    /// Session token and when it was created. A restart logs everyone out.
-    sessions: Mutex<HashMap<String, Instant>>,
+    path: PathBuf,
+    /// Only other devices need the password, without one they can't log in.
+    hash: Mutex<Option<String>>,
+    /// A restart logs everyone out.
+    sessions: Mutex<HashMap<String, Session>>,
     attempt: tokio::sync::Mutex<()>,
 }
 
-/// Asks for a new password and stores its hash.
-pub fn set_password(path: &Path) -> Result<(), String> {
-    let ask = |prompt| rpassword::prompt_password(prompt).map_err(|e| e.to_string());
-    let password = ask("New password: ")?;
-    if password.chars().count() < 8 {
-        return Err("use at least 8 characters".into());
+struct Session {
+    created: Instant,
+    /// Belongs to the window on this PC.
+    local: bool,
+}
+
+impl Session {
+    fn is_valid(&self) -> bool {
+        self.local || self.created.elapsed() < MAX_AGE
     }
-    if password != ask("Repeat it: ")? {
-        return Err("the passwords don't match".into());
-    }
-    let hash = Argon2::default()
-        .hash_password(password.as_bytes())
-        .map_err(|e| e.to_string())?;
-    fs::write(path, hash.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
-    println!("saved to {}, restart hafen to use it", path.display());
-    Ok(())
 }
 
 impl Auth {
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let hash = fs::read_to_string(path).map_err(|e| {
-            format!(
-                "{}: {e}\nset a password first with: hafen password",
-                path.display()
-            )
-        })?;
-        let hash = hash.trim().to_string();
-        PasswordHash::new(&hash).map_err(|e| format!("{}: {e}", path.display()))?;
+    pub fn load(path: PathBuf) -> Result<Self, String> {
+        let hash = match fs::read_to_string(&path) {
+            Ok(hash) => Some(hash.trim().to_string()),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if let Some(hash) = &hash {
+            PasswordHash::new(hash).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
         Ok(Self {
-            hash,
+            path,
+            hash: Mutex::new(hash),
             sessions: Mutex::default(),
             attempt: Default::default(),
         })
     }
 
-    async fn verify(self: &Arc<Self>, password: String) -> bool {
+    /// Stores a new password and logs out all other devices.
+    fn set_password(&self, password: &str) -> Result<(), String> {
+        if password.chars().count() < 8 {
+            return Err("use at least 8 characters".into());
+        }
+        let hash = Argon2::default()
+            .hash_password(password.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let hash = hash.to_string();
+        fs::write(&self.path, &hash).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        *self.hash.lock().unwrap() = Some(hash);
+        self.sessions
+            .lock()
+            .unwrap()
+            .retain(|_, session| session.local);
+        Ok(())
+    }
+
+    pub fn has_password(&self) -> bool {
+        self.hash.lock().unwrap().is_some()
+    }
+
+    async fn verify(&self, password: String) -> bool {
         // one attempt at a time, and a wrong one costs a second
         let _attempt = self.attempt.lock().await;
-        let auth = self.clone();
+        let hash = self.hash.lock().unwrap().clone();
         let check = move || {
-            let hash = PasswordHash::new(&auth.hash).unwrap();
-            Argon2::default()
-                .verify_password(password.as_bytes(), &hash)
-                .is_ok()
+            let hash = hash
+                .as_deref()
+                .and_then(|hash| PasswordHash::new(hash).ok());
+            hash.is_some_and(|hash| {
+                Argon2::default()
+                    .verify_password(password.as_bytes(), &hash)
+                    .is_ok()
+            })
         };
         let ok = spawn_blocking(check).await.unwrap_or(false);
         if !ok {
@@ -81,21 +105,27 @@ impl Auth {
         ok
     }
 
-    fn create_session(&self) -> String {
+    pub fn create_session(&self, local: bool) -> String {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).expect("no random numbers");
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let mut sessions = self.sessions.lock().unwrap();
-        sessions.retain(|_, created| created.elapsed() < MAX_AGE);
-        sessions.insert(token.clone(), Instant::now());
+        sessions.retain(|_, session| session.is_valid());
+        sessions.insert(
+            token.clone(),
+            Session {
+                created: Instant::now(),
+                local,
+            },
+        );
         token
     }
 
-    fn is_logged_in(&self, headers: &HeaderMap) -> bool {
+    /// None without a valid session, otherwise whether it is the local one.
+    fn session(&self, headers: &HeaderMap) -> Option<bool> {
         let sessions = self.sessions.lock().unwrap();
-        session_cookie(headers)
-            .and_then(|token| sessions.get(token))
-            .is_some_and(|created| created.elapsed() < MAX_AGE)
+        let session = sessions.get(session_cookie(headers)?)?;
+        session.is_valid().then_some(session.local)
     }
 }
 
@@ -135,10 +165,23 @@ pub async fn login(
     headers: HeaderMap,
     Json(login): Json<Login>,
 ) -> Response {
+    if !auth.has_password() {
+        let error = "set a password in Hafen on the PC first";
+        return (StatusCode::FORBIDDEN, error).into_response();
+    }
     if !auth.verify(login.password).await {
         return (StatusCode::FORBIDDEN, "wrong password").into_response();
     }
-    set_cookie(&headers, &auth.create_session(), MAX_AGE.as_secs()).into_response()
+    set_cookie(&headers, &auth.create_session(false), MAX_AGE.as_secs()).into_response()
+}
+
+pub async fn set_password(
+    State(auth): State<Arc<Auth>>,
+    Json(login): Json<Login>,
+) -> Result<(), (StatusCode, String)> {
+    let set = spawn_blocking(move || auth.set_password(&login.password)).await;
+    set.unwrap_or_else(|e| Err(e.to_string()))
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))
 }
 
 pub async fn logout(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> impl IntoResponse {
@@ -153,8 +196,14 @@ pub async fn guard(State(auth): State<Arc<Auth>>, request: Request, next: Next) 
     if method != Method::GET && method != Method::HEAD && !is_same_origin(request.headers()) {
         return (StatusCode::FORBIDDEN, "request from another origin").into_response();
     }
-    if !["/", "/api/login"].contains(&path) && !auth.is_logged_in(request.headers()) {
-        return (StatusCode::UNAUTHORIZED, "not logged in").into_response();
+    if !["/", "/api/login", "/api/show"].contains(&path) {
+        match auth.session(request.headers()) {
+            None => return (StatusCode::UNAUTHORIZED, "not logged in").into_response(),
+            Some(false) if path.starts_with("/api/local/") => {
+                return (StatusCode::FORBIDDEN, "only possible on the PC itself").into_response();
+            }
+            Some(_) => {}
+        }
     }
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
@@ -197,15 +246,30 @@ mod tests {
     }
 
     #[test]
-    fn sessions_need_a_known_token() {
-        let auth = Auth {
-            hash: String::new(),
-            sessions: Mutex::default(),
-            attempt: Default::default(),
+    fn sessions_and_password() {
+        let path = std::env::temp_dir().join(format!("hafen-password-{}", std::process::id()));
+        let auth = Auth::load(path.clone()).unwrap();
+        let cookie = |local| {
+            headers(&[(
+                header::COOKIE,
+                &format!("a=1; hafen_session={}", auth.create_session(local)),
+            )])
         };
-        let cookie = format!("other=1; hafen_session={}", auth.create_session());
-        assert!(auth.is_logged_in(&headers(&[(header::COOKIE, &cookie)])));
-        assert!(!auth.is_logged_in(&headers(&[(header::COOKIE, "hafen_session=")])));
-        assert!(!auth.is_logged_in(&HeaderMap::new()));
+        let (window, phone) = (cookie(true), cookie(false));
+        assert_eq!(auth.session(&window), Some(true));
+        assert_eq!(auth.session(&phone), Some(false));
+        assert_eq!(
+            auth.session(&headers(&[(header::COOKIE, "hafen_session=")])),
+            None
+        );
+        assert_eq!(auth.session(&HeaderMap::new()), None);
+
+        assert!(!auth.has_password());
+        assert!(auth.set_password("short").is_err());
+        auth.set_password("long enough").unwrap();
+        assert_eq!(auth.session(&phone), None);
+        assert_eq!(auth.session(&window), Some(true));
+        assert!(Auth::load(path.clone()).unwrap().has_password());
+        fs::remove_file(path).unwrap();
     }
 }
