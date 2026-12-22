@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::PathBuf, sync::Arc, time::SystemTime};
 
 use axum::{
     Json, Router,
@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 use crate::{
     command::capture,
     config::{App, Config},
+    envfile,
     jobs::{Job, Step, step},
     status::{Status, status},
     tailscale::{self, Https, Serve},
@@ -23,6 +24,7 @@ type Error = (StatusCode, String);
 struct Entry {
     app: App,
     job: Job,
+    backups: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -37,21 +39,20 @@ struct AppInfo {
     action_error: Option<String>,
 }
 
-pub fn router(config: Config) -> Router {
-    let apps = config
-        .apps
-        .into_iter()
-        .map(|app| {
-            Arc::new(Entry {
-                app,
-                job: Job::default(),
-            })
+pub fn router(config: Config, backups: PathBuf) -> Router {
+    let entry = |app: App| {
+        Arc::new(Entry {
+            backups: backups.join(&app.name),
+            app,
+            job: Job::default(),
         })
-        .collect();
+    };
+    let apps = config.apps.into_iter().map(entry).collect();
     Router::new()
         .route("/api/apps", get(list))
         .route("/api/apps/{name}/output", get(output))
         .route("/api/apps/{name}/logs", get(logs))
+        .route("/api/apps/{name}/env", get(read_env).post(save_env))
         .route("/api/apps/{name}/{action}", post(run_action))
         .with_state(Arc::new(apps))
 }
@@ -61,6 +62,16 @@ fn find(apps: &Apps, name: &str) -> Result<Arc<Entry>, Error> {
     entry
         .cloned()
         .ok_or((StatusCode::NOT_FOUND, "no such app".into()))
+}
+
+fn begin(entry: &Entry, action: &str) -> Result<(), Error> {
+    let busy = || {
+        (
+            StatusCode::CONFLICT,
+            format!("{} is still busy", entry.app.name),
+        )
+    };
+    entry.job.begin(action).then_some(()).ok_or_else(busy)
 }
 
 async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
@@ -162,9 +173,7 @@ async fn run_action(
     if action.starts_with("https-") {
         check_https_port(&entry.app).await?;
     }
-    if !entry.job.begin(&action) {
-        return Err((StatusCode::CONFLICT, format!("{name} is still busy")));
-    }
+    begin(&entry, &action)?;
     tokio::spawn(async move { entry.job.run(entry.app.folder.clone(), steps).await });
     Ok(StatusCode::ACCEPTED)
 }
@@ -204,6 +213,77 @@ async fn logs(State(apps): State<Apps>, Path(name): Path<String>) -> Result<Json
     )
     .await;
     logs.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY, e))
+}
+
+fn env_text(app: &App) -> Result<Option<String>, String> {
+    match fs::read_to_string(app.folder.join(".env")) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("can't read .env: {e}")),
+    }
+}
+
+#[derive(Serialize)]
+struct EnvVar {
+    key: String,
+    value: String,
+}
+
+async fn read_env(
+    State(apps): State<Apps>,
+    Path(name): Path<String>,
+) -> Result<Json<Vec<EnvVar>>, Error> {
+    let entry = find(&apps, &name)?;
+    let vars = env_text(&entry.app).and_then(|text| envfile::parse(&text.unwrap_or_default()));
+    let vars = vars.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    Ok(Json(
+        vars.into_iter()
+            .map(|var| EnvVar {
+                key: var.key,
+                value: var.value,
+            })
+            .collect(),
+    ))
+}
+
+/// Backups live next to hafen.toml, in the app folder they could end up in its git repo or image.
+fn write_env(entry: &Entry, changes: &BTreeMap<String, String>) -> Result<(), String> {
+    let old = env_text(&entry.app)?;
+    let mut new = old.clone().unwrap_or_default();
+    for (key, value) in changes {
+        new = envfile::set(&new, key, value)?;
+    }
+    if let Some(old) = old {
+        let time = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        fs::create_dir_all(&entry.backups)
+            .and_then(|_| fs::write(entry.backups.join(format!("{time}.env")), old))
+            .map_err(|e| format!("can't back up .env, nothing was changed: {e}"))?;
+    }
+    fs::write(entry.app.folder.join(".env"), new).map_err(|e| {
+        format!(
+            "can't write .env, the old one is in {}: {e}",
+            entry.backups.display()
+        )
+    })
+}
+
+async fn save_env(
+    State(apps): State<Apps>,
+    Path(name): Path<String>,
+    Json(changes): Json<BTreeMap<String, String>>,
+) -> Result<StatusCode, Error> {
+    let entry = find(&apps, &name)?;
+    begin(&entry, "credentials")?;
+    if let Err(e) = write_env(&entry, &changes) {
+        entry.job.finish(Err(e.clone()));
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, e));
+    }
+    let steps = vec![step(&["docker", "compose", "up", "-d"])];
+    tokio::spawn(async move { entry.job.run(entry.app.folder.clone(), steps).await });
+    Ok(StatusCode::ACCEPTED)
 }
 
 #[cfg(test)]
