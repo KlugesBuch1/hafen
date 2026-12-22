@@ -2,8 +2,6 @@ use std::{collections::HashSet, fs, path::Path, path::PathBuf};
 
 use serde::Deserialize;
 
-use crate::compose;
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -32,7 +30,7 @@ fn default_port() -> u16 {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = read(path)?;
         let mut config = Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let base = path.parent().unwrap_or(Path::new(""));
         for app in &mut config.apps {
@@ -42,19 +40,21 @@ impl Config {
         Ok(config)
     }
 
-    /// Adds an app at the end of the file, everything else in it stays as it is.
-    pub fn add(path: &Path, app: &App) -> Result<(), String> {
-        let folder = app
-            .folder
-            .to_str()
-            .ok_or("the folder name is not valid unicode")?;
-        if !compose::has_file(&app.folder) {
-            return Err(format!("there is no compose file in {folder}"));
-        }
-        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let new = append(&text, app, folder);
+    /// The file with an app added at the end, everything else in it stays as it is.
+    pub fn with(path: &Path, app: &App) -> Result<String, String> {
+        let new = append(
+            &read(path)?,
+            app,
+            app.folder
+                .to_str()
+                .ok_or("the folder name is not valid unicode")?,
+        );
         Self::parse(&new)?;
-        fs::write(path, new).map_err(|e| format!("{}: {e}", path.display()))
+        Ok(new)
+    }
+
+    pub fn add(path: &Path, app: &App) -> Result<(), String> {
+        replace(path, &Self::with(path, app)?)
     }
 
     fn parse(text: &str) -> Result<Self, String> {
@@ -94,6 +94,17 @@ impl Config {
     }
 }
 
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Never leaves a half written file behind.
+fn replace(path: &Path, text: &str) -> Result<(), String> {
+    let new = path.with_extension("toml.new");
+    let result = fs::write(&new, text).and_then(|_| fs::rename(&new, path));
+    result.map_err(|e| format!("{}: {e}", path.display()))
+}
+
 fn append(text: &str, app: &App, folder: &str) -> String {
     // a json string is also a valid toml string, single quotes just keep backslashes readable
     let folder = if folder.contains('\'') {
@@ -101,6 +112,7 @@ fn append(text: &str, app: &App, folder: &str) -> String {
     } else {
         format!("'{folder}'")
     };
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let gap = if text.is_empty() || text.ends_with('\n') {
         ""
     } else {
@@ -110,13 +122,14 @@ fn append(text: &str, app: &App, folder: &str) -> String {
         .override_file
         .as_ref()
         .map(|file| format!("override_file = '{}'\n", file.display()));
-    format!(
-        "{text}{gap}\n[[apps]]\nname = \"{}\"\nfolder = {folder}\nport = {}\nhttps_port = {}\n{}",
+    let block = format!(
+        "{gap}\n[[apps]]\nname = \"{}\"\nfolder = {folder}\nport = {}\nhttps_port = {}\n{}",
         app.name,
         app.port,
         app.https_port,
         override_file.unwrap_or_default()
-    )
+    );
+    text.to_string() + &block.replace('\n', newline)
 }
 
 #[cfg(test)]

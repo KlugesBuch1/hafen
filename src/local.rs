@@ -1,5 +1,8 @@
 //! What only the window on this PC may do. The guard in auth.rs checks everything below /api/local.
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use axum::{
     Json, Router,
@@ -13,12 +16,17 @@ use crate::{
     auth::Auth,
     autostart,
     command::command,
+    compose,
     config::{App, Config},
+    ports::{self, Used, first_free},
+    published::{Change, Ports, Published, set_port, undo},
+    tailscale,
 };
 
 pub struct Local {
     pub config: PathBuf,
     pub auth: Arc<Auth>,
+    pub adding: tokio::sync::Mutex<()>,
 }
 
 type Error = (StatusCode, String);
@@ -32,6 +40,7 @@ pub fn router(local: Local) -> Router {
         .route("/api/local/settings", get(settings))
         .route("/api/local/autostart", post(set_autostart))
         .route("/api/local/folder", post(pick_folder))
+        .route("/api/local/ports", post(suggest_ports))
         .route("/api/local/app", post(add_app))
         .route("/api/local/config", post(open_config))
         .with_state(Arc::new(local))
@@ -72,11 +81,229 @@ async fn pick_folder() -> Json<Option<PathBuf>> {
     Json(folder.map(|folder| folder.path().into()))
 }
 
-async fn add_app(State(local): State<Arc<Local>>, Json(app): Json<App>) -> Result<(), Error> {
-    if !app.folder.is_absolute() {
-        return Err(unprocessable("choose the folder of the app".into()));
+#[derive(Deserialize)]
+struct Choice {
+    folder: PathBuf,
+    /// Which published port belongs to the web page, only needed if there are several.
+    service: Option<String>,
+    target: Option<u16>,
+}
+
+#[derive(Deserialize)]
+struct NewApp {
+    name: String,
+    port: u16,
+    https_port: u16,
+    #[serde(flatten)]
+    choice: Choice,
+}
+
+#[derive(Serialize)]
+struct Suggestion {
+    published: Vec<Published>,
+    port: Option<u16>,
+    https_port: u16,
+    note: Option<String>,
+}
+
+/// Everything there is to know about a folder before it becomes an app.
+struct Candidate {
+    app: App,
+    ports: Ports,
+    published: Vec<Published>,
+    chosen: Option<Published>,
+    used: Used,
+}
+
+impl Candidate {
+    /// `port` is the one the user wants, it also tells which published port is meant.
+    async fn read(config: &Config, choice: Choice, port: Option<u16>) -> Result<Self, String> {
+        let folder = choice.folder;
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err(format!("the folder {} does not exist", folder.display()));
+        }
+        if !compose::has_file(&folder) {
+            return Err(format!("there is no compose file in {}", folder.display()));
+        }
+        let same = |app: &&App| {
+            app.folder
+                .canonicalize()
+                .is_ok_and(|other| folder.canonicalize().ok() == Some(other))
+        };
+        if let Some(app) = config.apps.iter().find(same) {
+            return Err(format!("this folder is already in Hafen as {}", app.name));
+        }
+        let app = App {
+            name: String::new(),
+            folder,
+            port: 0,
+            https_port: 0,
+            override_file: None,
+        };
+        let ports = Ports::read(&app).await?;
+        let mut used = Used::collect(config, &ports.project).await?;
+        let published = ports.list();
+        let is_chosen = |p: &&Published| {
+            Some(&p.service) == choice.service.as_ref() && Some(p.target) == choice.target
+        };
+        let chosen = match &published[..] {
+            [only] => Some(only),
+            several => several
+                .iter()
+                .find(is_chosen)
+                .or(several.iter().find(|p| p.port.is_some() && p.port == port)),
+        };
+        let chosen = chosen.cloned();
+        for port in published
+            .iter()
+            .filter(|p| Some(*p) != chosen.as_ref())
+            .filter_map(|p| p.port)
+        {
+            used.add(port, "another port of this app");
+        }
+        Ok(Self {
+            app,
+            ports,
+            published,
+            chosen,
+            used,
+        })
     }
-    Config::add(&local.config, &app).map_err(unprocessable)
+}
+
+async fn suggest_ports(
+    State(local): State<Arc<Local>>,
+    Json(choice): Json<Choice>,
+) -> Result<Json<Suggestion>, Error> {
+    let config = Config::load(&local.config).map_err(unprocessable)?;
+    let Candidate {
+        published,
+        chosen,
+        used,
+        ..
+    } = Candidate::read(&config, choice, None)
+        .await
+        .map_err(unprocessable)?;
+    let mut note = None;
+    let port = match chosen.as_ref().map(|chosen| chosen.port) {
+        None if published.is_empty() => {
+            note = Some(
+                "The compose file publishes no port. Enter the one the app listens on.".to_string(),
+            );
+            None
+        }
+        None => {
+            note = Some(
+                "The compose file publishes several ports. Choose the one with the web page."
+                    .to_string(),
+            );
+            None
+        }
+        Some(None) => Some(first_free(ports::FIRST_LOCAL, |port| used.local(port))),
+        Some(Some(port)) => match used.local(port) {
+            None => Some(Ok(port)),
+            Some(who) => {
+                note = Some(format!(
+                    "Port {port} from the compose file is used by {who}."
+                ));
+                let start = if port < 1024 {
+                    ports::FIRST_LOCAL
+                } else {
+                    port
+                };
+                Some(first_free(start, |port| used.local(port)))
+            }
+        },
+    };
+    let port = port.transpose().map_err(unprocessable)?;
+    let blocked = |https| {
+        used.https(https)
+            .or_else(|| (Some(https) == port).then_some("the local port"))
+    };
+    let https_port = first_free(ports::FIRST_HTTPS, blocked).map_err(unprocessable)?;
+    Ok(Json(Suggestion {
+        published,
+        port,
+        https_port,
+        note,
+    }))
+}
+
+async fn add_app(
+    State(local): State<Arc<Local>>,
+    Json(new): Json<NewApp>,
+) -> Result<Json<String>, Error> {
+    // two at once could get the same port
+    let _adding = local.adding.lock().await;
+    add(&local.config, new)
+        .await
+        .map(Json)
+        .map_err(unprocessable)
+}
+
+/// Adds the app and returns how its port was set.
+async fn add(path: &Path, new: NewApp) -> Result<String, String> {
+    let config = Config::load(path)?;
+    let Candidate {
+        mut app,
+        ports,
+        published,
+        chosen,
+        used,
+    } = Candidate::read(&config, new.choice, Some(new.port)).await?;
+    app.name = new.name;
+    app.port = new.port;
+    app.https_port = new.https_port;
+    // catches a bad name before anything is changed
+    Config::with(path, &app)?;
+    if let Some(who) = used.local(app.port) {
+        return Err(format!("port {} is used by {who}", app.port));
+    }
+    if let Some(who) = used
+        .https(app.https_port)
+        .or_else(|| (app.port == app.https_port).then_some("the local port"))
+        && tailscale::https(&tailscale::serve().await?, &app)
+            .url
+            .is_none()
+    {
+        return Err(format!("https port {} is used by {who}", app.https_port));
+    }
+    let Some(chosen) = chosen else {
+        if !published.is_empty() {
+            return Err(
+                "the compose file publishes several ports, choose the one with the web page".into(),
+            );
+        }
+        Config::add(path, &app)?;
+        return Ok(String::new());
+    };
+    let base = path.parent().unwrap_or(Path::new(""));
+    let change = set_port(&mut app, &ports, &chosen, new.port, base).await?;
+    let mut saved = app.clone();
+    // relative, so the folder of Hafen can be moved
+    saved.override_file = app
+        .override_file
+        .as_ref()
+        .and_then(|file| file.strip_prefix(base).ok())
+        .map(Into::into);
+    if let Err(e) = Config::add(path, &saved) {
+        undo(&mut app, &change)?;
+        return Err(e);
+    }
+    Ok(match (change, app.override_file) {
+        (Change::Env(name, _), _) => format!(
+            "Set {name}={} in .env. Press Start to use the port.",
+            new.port
+        ),
+        (Change::Override, Some(file)) => {
+            format!(
+                "Set the port to {} in {}. Press Start to use it.",
+                new.port,
+                file.display()
+            )
+        }
+        _ => String::new(),
+    })
 }
 
 async fn open_config(State(local): State<Arc<Local>>) -> Result<(), Error> {

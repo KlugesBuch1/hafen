@@ -9,9 +9,7 @@ mod config;
 mod envfile;
 mod jobs;
 mod local;
-#[allow(dead_code)]
 mod ports;
-#[allow(dead_code)]
 mod published;
 mod status;
 mod tailscale;
@@ -114,6 +112,7 @@ async fn serve(path: &Path, port: u16, auth: Arc<Auth>, proxy: Proxy) -> Result<
         .merge(local::router(local::Local {
             config: path.into(),
             auth: auth.clone(),
+            adding: Default::default(),
         }))
         .merge(api::router(Arc::new(api::Registry::new(path.into()))))
         .layer(middleware::from_fn_with_state(auth, auth::guard));
