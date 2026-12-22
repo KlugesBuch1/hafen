@@ -4,6 +4,9 @@ use tokio::{process::Command, time::timeout};
 
 /// Runs a quick command and returns its stdout, or what it complained about.
 pub async fn capture(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+    if !folder.is_dir() {
+        return Err(format!("the folder {} does not exist", folder.display()));
+    }
     let output = Command::new(program)
         .args(args)
         .current_dir(folder)
@@ -13,7 +16,7 @@ pub async fn capture(folder: &Path, program: &str, args: &[&str]) -> Result<Stri
     let output = timeout(Duration::from_secs(20), output)
         .await
         .map_err(|_| format!("{program} did not answer within 20 seconds"))?
-        .map_err(|e| format!("can't run {program} in {}: {e}", folder.display()))?;
+        .map_err(|e| format!("can't run {program}: {e}"))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
