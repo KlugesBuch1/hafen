@@ -12,6 +12,18 @@ pub struct Serve {
     tcp: HashMap<u16, serde::de::IgnoredAny>,
     web: HashMap<String, Web>,
     allow_funnel: HashMap<String, bool>,
+    /// Serve commands that run in a terminal instead of the background.
+    foreground: HashMap<String, Serve>,
+}
+
+impl Serve {
+    pub fn ports(&self) -> Vec<u16> {
+        self.tcp
+            .keys()
+            .copied()
+            .chain(self.foreground.values().flat_map(Serve::ports))
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -112,6 +124,13 @@ mod tests {
             let taken = check(output, port, https_port);
             assert!(taken.url.is_none() && taken.error.is_some());
         }
+    }
+
+    #[test]
+    fn lists_all_ports() {
+        let output =
+            r#"{ "TCP": { "443": {} }, "Foreground": { "a1": { "TCP": { "8443": {} } } } }"#;
+        assert_eq!(parse(output).unwrap().ports(), [443, 8443]);
     }
 
     #[test]

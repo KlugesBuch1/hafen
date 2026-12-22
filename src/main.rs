@@ -9,6 +9,8 @@ mod config;
 mod envfile;
 mod jobs;
 mod local;
+#[allow(dead_code)]
+mod ports;
 mod status;
 mod tailscale;
 mod window;
