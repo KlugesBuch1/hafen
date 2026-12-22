@@ -3,6 +3,7 @@ mod command;
 mod config;
 mod jobs;
 mod status;
+mod tailscale;
 
 use std::{env, path::PathBuf, process};
 

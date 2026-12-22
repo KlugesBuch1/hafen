@@ -14,6 +14,7 @@ use crate::{
     config::{App, Config},
     jobs::{Job, Step, step},
     status::{Status, status},
+    tailscale::{self, Https, Serve},
 };
 
 type Apps = Arc<Vec<Arc<Entry>>>;
@@ -30,6 +31,7 @@ struct AppInfo {
     port: u16,
     status: Option<Status>,
     error: Option<String>,
+    https: Https,
     action: String,
     running: bool,
     action_error: Option<String>,
@@ -61,10 +63,17 @@ fn find(apps: &Apps, name: &str) -> Result<Arc<Entry>, Error> {
         .ok_or((StatusCode::NOT_FOUND, "no such app".into()))
 }
 
-async fn info(entry: Arc<Entry>) -> AppInfo {
+async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
     let (status, error) = match status(&entry.app.folder).await {
         Ok(status) => (Some(status), None),
         Err(error) => (None, Some(error)),
+    };
+    let https = match &*serve {
+        Ok(serve) => tailscale::https(serve, &entry.app),
+        Err(error) => Https {
+            url: None,
+            error: Some(error.clone()),
+        },
     };
     let job = entry.job.state();
     AppInfo {
@@ -72,6 +81,7 @@ async fn info(entry: Arc<Entry>) -> AppInfo {
         port: entry.app.port,
         status,
         error,
+        https,
         action: job.action,
         running: job.running,
         action_error: job.error,
@@ -79,13 +89,9 @@ async fn info(entry: Arc<Entry>) -> AppInfo {
 }
 
 async fn list(State(apps): State<Apps>) -> Json<Vec<AppInfo>> {
-    let mut infos: Vec<_> = apps
-        .iter()
-        .cloned()
-        .map(info)
-        .collect::<JoinSet<_>>()
-        .join_all()
-        .await;
+    let serve = Arc::new(tailscale::serve().await);
+    let infos = apps.iter().map(|entry| info(entry.clone(), serve.clone()));
+    let mut infos = infos.collect::<JoinSet<_>>().join_all().await;
     infos.sort_by_key(|info| apps.iter().position(|entry| entry.app.name == info.name));
     Json(infos)
 }
@@ -94,6 +100,19 @@ fn in_git_repo(folder: &std::path::Path) -> bool {
     folder
         .canonicalize()
         .is_ok_and(|folder| folder.ancestors().any(|dir| dir.join(".git").exists()))
+}
+
+async fn check_https_port(app: &App) -> Result<(), Error> {
+    let serve = tailscale::serve()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    match tailscale::https(&serve, app) {
+        Https {
+            url: None,
+            error: Some(error),
+        } => Err((StatusCode::CONFLICT, error)),
+        _ => Ok(()),
+    }
 }
 
 fn steps(app: &App, action: &str) -> Option<Vec<Step>> {
@@ -110,6 +129,25 @@ fn steps(app: &App, action: &str) -> Option<Vec<Step>> {
             step(&["docker", "compose", "build", "--pull"]),
             step(&["docker", "compose", "up", "-d"]),
         ],
+        "https-on" => {
+            let port = format!("--https={}", app.https_port);
+            vec![step(&[
+                "tailscale",
+                "serve",
+                "--bg",
+                "--yes",
+                &port,
+                &tailscale::target(app),
+            ])]
+        }
+        "https-off" => {
+            vec![step(&[
+                "tailscale",
+                "serve",
+                &format!("--https={}", app.https_port),
+                "off",
+            ])]
+        }
         _ => return None,
     })
 }
@@ -121,6 +159,9 @@ async fn run_action(
     let entry = find(&apps, &name)?;
     let steps =
         steps(&entry.app, &action).ok_or((StatusCode::NOT_FOUND, "no such action".into()))?;
+    if action.starts_with("https-") {
+        check_https_port(&entry.app).await?;
+    }
     if !entry.job.begin(&action) {
         return Err((StatusCode::CONFLICT, format!("{name} is still busy")));
     }

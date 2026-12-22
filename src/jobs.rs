@@ -2,11 +2,13 @@ use std::{
     path::PathBuf,
     process::Stdio,
     sync::{Mutex, MutexGuard},
+    time::Duration,
 };
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::Command,
+    time::timeout,
 };
 
 pub type Step = Vec<String>;
@@ -66,10 +68,20 @@ impl Job {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .map_err(|e| format!("can't run {line}: {e}"))?;
         let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-        let (_, _, status) = tokio::join!(self.read(stdout), self.read(stderr), child.wait());
+        let done = async { tokio::join!(self.read(stdout), self.read(stderr), child.wait()).2 };
+        // tailscale waits until https is enabled for the tailnet, a build may take as long as it wants
+        let limit = if step[0] == "tailscale" {
+            Duration::from_secs(120)
+        } else {
+            Duration::MAX
+        };
+        let status = timeout(limit, done)
+            .await
+            .map_err(|_| format!("{line} took too long"))?;
         let status = status.map_err(|e| format!("{line}: {e}"))?;
         if status.success() {
             Ok(())
