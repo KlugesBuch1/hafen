@@ -1,23 +1,22 @@
 # Hafen
 
-A small web page to manage self-hosted apps on a Windows PC. Its buttons run the usual `docker compose`, `git` and `tailscale` commands. It does not replace Docker.
+A small Windows app to manage self-hosted apps. Its buttons run the usual `docker compose`, `git` and `tailscale` commands. It does not replace Docker.
+
+Closing the window keeps Hafen in the tray. Quit it from there.
 
 ## Needs
 
 - Docker Desktop, Git and [Tailscale](https://tailscale.com/), all in `PATH`
+- The WebView2 runtime, already part of Windows 11 and an up to date Windows 10
 - [Rust](https://rustup.rs/) to build it
 
 ## Setup
 
 ```powershell
 cargo build --release
-copy target\release\hafen.exe .
-copy hafen.example.toml hafen.toml
-.\hafen.exe password
-.\hafen.exe
 ```
 
-List your apps in `hafen.toml`, then open <http://127.0.0.1:4700>. Restart Hafen after changing the file.
+Put `target\release\hafen.exe` in a folder of its own and start it. Add your apps with "Add app". They are saved in `hafen.toml` next to `hafen.exe`, see [hafen.example.toml](hafen.example.toml). Changes to the file show up right away, only a new `port` needs a restart of Hafen.
 
 | Setting | Meaning |
 | --- | --- |
@@ -41,23 +40,16 @@ Update stops at the first step that fails. Local changes are never discarded. Ap
 
 Before `.env` is changed, the old one is copied to `backups` next to `hafen.toml`. The copies hold your secrets and are not cleaned up.
 
-## Start with Windows
-
-```powershell
-.\hafen.exe autostart      # start hidden after login
-.\hafen.exe autostart-off
-.\hafen.exe background     # start hidden now
-taskkill /im hafen.exe /f  # stop it
-```
-
-Messages go to `hafen.log`. Turn on "Start Docker Desktop when you sign in" in Docker Desktop too.
+"Start with Windows" is in the settings. Turn on "Start Docker Desktop when you sign in" in Docker Desktop too.
 
 ## Other devices
 
-Hafen only listens on `127.0.0.1`. To reach it from your tailnet:
+Hafen only listens on `127.0.0.1`. Set a password in the settings, then share it with your tailnet:
 
 ```powershell
 tailscale serve --bg --https=443 http://127.0.0.1:4700
 ```
+
+Other devices can do everything except adding apps and changing settings.
 
 Browsers send cookies to every port of a machine, so apps served on this PC also receive the session cookie of Hafen. Only run apps you trust.
