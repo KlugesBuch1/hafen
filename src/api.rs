@@ -1,13 +1,27 @@
 use std::sync::Arc;
 
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post},
+};
 use serde::Serialize;
 use tokio::task::JoinSet;
 
 use crate::{
     config::{App, Config},
+    jobs::{Job, Step, step},
     status::{Status, status},
 };
+
+type Apps = Arc<Vec<Arc<Entry>>>;
+type Error = (StatusCode, String);
+
+struct Entry {
+    app: App,
+    job: Job,
+}
 
 #[derive(Serialize)]
 struct AppInfo {
@@ -15,37 +29,82 @@ struct AppInfo {
     port: u16,
     status: Option<Status>,
     error: Option<String>,
+    action: String,
+    running: bool,
+    action_error: Option<String>,
 }
 
 pub fn router(config: Config) -> Router {
+    let apps = config
+        .apps
+        .into_iter()
+        .map(|app| {
+            Arc::new(Entry {
+                app,
+                job: Job::default(),
+            })
+        })
+        .collect();
     Router::new()
         .route("/api/apps", get(list))
-        .with_state(Arc::new(config))
+        .route("/api/apps/{name}/{action}", post(run_action))
+        .with_state(Arc::new(apps))
 }
 
-async fn info(app: App) -> AppInfo {
-    let (status, error) = match status(&app.folder).await {
+fn find(apps: &Apps, name: &str) -> Result<Arc<Entry>, Error> {
+    let entry = apps.iter().find(|entry| entry.app.name == name);
+    entry
+        .cloned()
+        .ok_or((StatusCode::NOT_FOUND, "no such app".into()))
+}
+
+async fn info(entry: Arc<Entry>) -> AppInfo {
+    let (status, error) = match status(&entry.app.folder).await {
         Ok(status) => (Some(status), None),
         Err(error) => (None, Some(error)),
     };
+    let job = entry.job.state();
     AppInfo {
-        name: app.name,
-        port: app.port,
+        name: entry.app.name.clone(),
+        port: entry.app.port,
         status,
         error,
+        action: job.action,
+        running: job.running,
+        action_error: job.error,
     }
 }
 
-async fn list(State(config): State<Arc<Config>>) -> Json<Vec<AppInfo>> {
-    let mut infos: Vec<_> = config
-        .apps
+async fn list(State(apps): State<Apps>) -> Json<Vec<AppInfo>> {
+    let mut infos: Vec<_> = apps
         .iter()
         .cloned()
         .map(info)
         .collect::<JoinSet<_>>()
         .join_all()
         .await;
-    let order = |info: &AppInfo| config.apps.iter().position(|app| app.name == info.name);
-    infos.sort_by_key(order);
+    infos.sort_by_key(|info| apps.iter().position(|entry| entry.app.name == info.name));
     Json(infos)
+}
+
+fn steps(action: &str) -> Option<Vec<Step>> {
+    Some(match action {
+        "start" => vec![step(&["docker", "compose", "up", "-d"])],
+        "stop" => vec![step(&["docker", "compose", "stop"])],
+        "restart" => vec![step(&["docker", "compose", "up", "-d", "--force-recreate"])],
+        _ => return None,
+    })
+}
+
+async fn run_action(
+    State(apps): State<Apps>,
+    Path((name, action)): Path<(String, String)>,
+) -> Result<StatusCode, Error> {
+    let entry = find(&apps, &name)?;
+    let steps = steps(&action).ok_or((StatusCode::NOT_FOUND, "no such action".into()))?;
+    if !entry.job.begin(&action) {
+        return Err((StatusCode::CONFLICT, format!("{name} is still busy")));
+    }
+    tokio::spawn(async move { entry.job.run(entry.app.folder.clone(), steps).await });
+    Ok(StatusCode::ACCEPTED)
 }

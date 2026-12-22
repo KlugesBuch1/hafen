@@ -1,6 +1,7 @@
 mod api;
 mod command;
 mod config;
+mod jobs;
 mod status;
 
 use std::{env, path::PathBuf, process};
