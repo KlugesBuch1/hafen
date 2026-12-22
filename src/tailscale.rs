@@ -2,7 +2,11 @@ use std::{collections::HashMap, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{command::capture, config::App};
+use crate::{
+    command::capture,
+    config::App,
+    jobs::{Step, step},
+};
 
 /// The parts of `tailscale serve status --json` that matter here.
 #[derive(Default, Deserialize)]
@@ -56,6 +60,15 @@ fn parse(output: &str) -> serde_json::Result<Serve> {
 
 pub fn target(app: &App) -> String {
     format!("http://127.0.0.1:{}", app.port)
+}
+
+pub fn off(app: &App) -> Step {
+    step(&[
+        "tailscale",
+        "serve",
+        &format!("--https={}", app.https_port),
+        "off",
+    ])
 }
 
 pub fn https(serve: &Serve, app: &App) -> Https {

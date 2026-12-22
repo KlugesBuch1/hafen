@@ -110,6 +110,7 @@ pub fn router(apps: Apps) -> Router {
         .route("/api/apps/{name}/output", get(output))
         .route("/api/apps/{name}/logs", get(logs))
         .route("/api/apps/{name}/env", get(read_env).post(save_env))
+        .route("/api/local/apps/{name}/remove", post(remove))
         .route("/api/apps/{name}/{action}", post(run_action))
         .with_state(apps)
 }
@@ -183,6 +184,34 @@ async fn list(
     })
 }
 
+/// Stops an app and takes it off the list. Its folder, .env and volumes are never touched.
+async fn remove(State(apps): State<Apps>, Path(name): Path<String>) -> Result<StatusCode, Error> {
+    let entry = find(&apps, &name)?;
+    begin(&entry, "remove")?;
+    tokio::spawn(async move {
+        let result = remove_app(&entry, &apps.path).await;
+        entry.job.finish(result);
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn remove_app(entry: &Entry, config: &std::path::Path) -> Result<(), String> {
+    let app = &entry.app;
+    let https = tailscale::https(&tailscale::serve().await?, app);
+    let mut steps = vec![compose(app, &["down"])];
+    // nothing to turn off if the port is not served or belongs to something else
+    if https.url.is_some() {
+        steps.insert(0, tailscale::off(app));
+    }
+    entry.job.run_steps(&app.folder, steps).await?;
+    Config::remove(config, &app.name)?;
+    if let Some(file) = &app.override_file {
+        // only hafen used it, and a leftover does no harm
+        let _ = fs::remove_file(file);
+    }
+    Ok(())
+}
+
 fn in_git_repo(folder: &std::path::Path) -> bool {
     folder
         .canonicalize()
@@ -227,14 +256,7 @@ fn steps(app: &App, action: &str) -> Option<Vec<Step>> {
                 &tailscale::target(app),
             ])]
         }
-        "https-off" => {
-            vec![step(&[
-                "tailscale",
-                "serve",
-                &format!("--https={}", app.https_port),
-                "off",
-            ])]
-        }
+        "https-off" => vec![tailscale::off(app)],
         _ => return None,
     })
 }

@@ -45,16 +45,18 @@ impl Job {
         true
     }
 
-    /// Runs the steps in order and stops at the first one that fails.
+    /// Runs the steps in order and ends the action.
     pub async fn run(&self, folder: PathBuf, steps: Vec<Step>) {
-        let mut result = Ok(());
-        for step in steps {
-            result = self.run_step(&folder, &step).await;
-            if result.is_err() {
-                break;
-            }
-        }
+        let result = self.run_steps(&folder, steps).await;
         self.finish(result);
+    }
+
+    /// Stops at the first step that fails.
+    pub async fn run_steps(&self, folder: &PathBuf, steps: Vec<Step>) -> Result<(), String> {
+        for step in steps {
+            self.run_step(folder, &step).await?;
+        }
+        Ok(())
     }
 
     async fn run_step(&self, folder: &PathBuf, step: &Step) -> Result<(), String> {
