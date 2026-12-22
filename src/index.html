@@ -81,7 +81,7 @@ section { max-width: 34rem; }
 section form { margin-top: 1rem; }
 .row { display: flex; align-items: center; gap: .5rem; }
 .ports { display: grid; grid-template-columns: 1fr 1fr 5rem; gap: .3rem .5rem; }
-.ports > :nth-child(3) { grid-row: 2; }
+.ports > :not(label) { grid-row: 2; }
 .vars { display: contents; }
 .var { display: grid; grid-template-columns: minmax(8rem, 2fr) minmax(0, 3fr) 4.5rem; gap: .5rem; align-items: center; }
 .var label { font: .875rem var(--mono); overflow-wrap: anywhere; }
