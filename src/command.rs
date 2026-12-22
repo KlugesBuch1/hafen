@@ -2,12 +2,21 @@ use std::{path::Path, process::Stdio, time::Duration};
 
 use tokio::{process::Command, time::timeout};
 
+/// Every command starts hidden, on Windows each one would open a console window.
+pub fn command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
 /// Runs a quick command and returns its stdout, or what it complained about.
 pub async fn capture(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     if !folder.is_dir() {
         return Err(format!("the folder {} does not exist", folder.display()));
     }
-    let output = Command::new(program)
+    let output = command(program)
         .args(args)
         .current_dir(folder)
         .stdin(Stdio::null())

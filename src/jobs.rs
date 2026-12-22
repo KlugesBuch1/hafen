@@ -7,9 +7,10 @@ use std::{
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
-    process::Command,
     time::timeout,
 };
+
+use crate::command::command;
 
 pub type Step = Vec<String>;
 
@@ -59,7 +60,7 @@ impl Job {
     async fn run_step(&self, folder: &PathBuf, step: &Step) -> Result<(), String> {
         let line = step.join(" ");
         self.push(format!("> {line}"));
-        let mut child = Command::new(&step[0])
+        let mut child = command(&step[0])
             .args(&step[1..])
             .current_dir(folder)
             // a login prompt nobody sees would block the app forever
