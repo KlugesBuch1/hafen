@@ -11,6 +11,8 @@ mod jobs;
 mod local;
 #[allow(dead_code)]
 mod ports;
+#[allow(dead_code)]
+mod published;
 mod status;
 mod tailscale;
 mod window;
