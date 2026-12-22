@@ -48,6 +48,13 @@ button:disabled { opacity: .45; cursor: default; }
 <header><h1>Hafen</h1></header>
 <p id="error" class="error" role="alert"></p>
 <main id="apps"></main>
+<template id="var">
+  <div class="var">
+    <label></label>
+    <input type="password" autocomplete="new-password">
+    <button type="button" class="show">Show</button>
+  </div>
+</template>
 <template id="app">
   <article>
     <div class="top">
@@ -67,8 +74,19 @@ button:disabled { opacity: .45; cursor: default; }
       <button data-action="restart">Restart</button>
       <button data-action="update">Update</button>
       <button class="toggle-logs" aria-expanded="false">Logs</button>
+      <button class="toggle-env" aria-expanded="false">Credentials</button>
     </div>
     <p class="error action-error" role="alert"></p>
+    <form class="env" autocomplete="off" hidden>
+      <div class="vars"></div>
+      <div class="var new">
+        <input name="key" placeholder="NEW_VARIABLE" aria-label="New variable name">
+        <input name="value" type="password" autocomplete="new-password" placeholder="value" aria-label="New variable value">
+        <button type="button" class="show">Show</button>
+      </div>
+      <p class="error" role="alert"></p>
+      <button class="primary">Save and apply</button>
+    </form>
     <pre class="logs" tabindex="0" aria-label="Logs" hidden></pre>
     <pre class="output" tabindex="0" aria-label="Command output" hidden></pre>
   </article>
@@ -77,8 +95,9 @@ button:disabled { opacity: .45; cursor: default; }
 const $ = (selector, root = document) => root.querySelector(selector);
 const cards = new Map();
 
-async function api(path, method = "GET") {
-  const response = await fetch("/api" + path, { method });
+async function api(path, method = "GET", body) {
+  const headers = body ? { "content-type": "application/json" } : {};
+  const response = await fetch("/api" + path, { method, headers, body: body && JSON.stringify(body) });
   const text = await response.text();
   if (!response.ok) throw new Error(text || response.statusText);
   return text && JSON.parse(text);
@@ -96,6 +115,7 @@ async function run(card, name, action) {
 }
 
 const following = new Set();
+let ids = 0;
 
 async function follow(card, name) {
   if (following.has(name)) return;
@@ -138,6 +158,60 @@ async function toggleLogs(card, name) {
   }
 }
 
+async function toggleEnv(card, name) {
+  const form = $(".env", card);
+  const open = form.hidden;
+  form.reset();
+  $(".vars", form).replaceChildren();
+  $(".error", form).textContent = "";
+  if (open) {
+    try {
+      $(".vars", form).append(...(await api(`/apps/${name}/env`)).map(createVar));
+    } catch (e) {
+      $(".error", form).textContent = e.message;
+    }
+  }
+  form.hidden = !open;
+  $(".toggle-env", card).setAttribute("aria-expanded", open);
+}
+
+function createVar({ key, value }) {
+  const row = $("#var").content.cloneNode(true).firstElementChild;
+  const input = $("input", row);
+  input.id = $("label", row).htmlFor = `var-${ids++}`;
+  $("label", row).textContent = input.name = key;
+  // a text field would swallow the line breaks
+  if (value.includes("\n")) {
+    input.disabled = true;
+    input.placeholder = "several lines, edit it in the file";
+  } else {
+    input.value = input.defaultValue = value;
+  }
+  return row;
+}
+
+async function saveEnv(event, card, name) {
+  event.preventDefault();
+  const form = event.target;
+  const changes = {};
+  for (const input of form.querySelectorAll(".vars input")) {
+    if (input.value !== input.defaultValue) changes[input.name] = input.value;
+  }
+  const newKey = $(".new input", form).value.trim();
+  if (newKey) changes[newKey] = $(".new input + input", form).value;
+  if (!Object.keys(changes).length) {
+    $(".error", form).textContent = "Nothing was changed.";
+    return;
+  }
+  try {
+    await api(`/apps/${name}/env`, "POST", changes);
+    await toggleEnv(card, name);
+    follow(card, name);
+  } catch (e) {
+    $(".error", form).textContent = e.message;
+  }
+}
+
 function isAtEnd(pre) {
   return pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
 }
@@ -160,6 +234,14 @@ function createCard(name) {
     button.onclick = () => run(card, name, button.dataset.action);
   }
   $(".toggle-logs", card).onclick = () => toggleLogs(card, name);
+  $(".toggle-env", card).onclick = () => toggleEnv(card, name);
+  $(".env", card).onsubmit = (event) => saveEnv(event, card, name);
+  $(".env", card).onclick = ({ target }) => {
+    if (target.className !== "show") return;
+    const input = target.previousElementSibling;
+    input.type = input.type === "password" ? "text" : "password";
+    target.textContent = input.type === "password" ? "Show" : "Hide";
+  };
   $("#apps").append(card);
   cards.set(name, card);
   return card;
