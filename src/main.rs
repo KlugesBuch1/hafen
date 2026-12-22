@@ -1,6 +1,8 @@
 mod api;
 mod command;
 mod config;
+#[allow(dead_code)]
+mod envfile;
 mod jobs;
 mod status;
 mod tailscale;
