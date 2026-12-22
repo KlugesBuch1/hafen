@@ -58,6 +58,8 @@ Before `.env` is changed, the old one is copied to `backups` next to `hafen.toml
 
 "Public" opens an app to the whole internet with Tailscale Funnel. It only works if `https_port` is 443, 8443 or 10000, so for three apps at most, and Funnel has to be allowed in your tailnet. Only use it for apps with their own login. Never make Hafen itself public.
 
+## Start with Windows
+
 "Start with Windows" is in the settings. Turn on "Start Docker Desktop when you sign in" in Docker Desktop too.
 
 ## Other devices
