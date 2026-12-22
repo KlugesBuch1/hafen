@@ -55,6 +55,11 @@ button { min-height: 2.125rem; padding: 0 .85rem; border: 1px solid var(--line);
 button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: .45; }
 .primary, .primary:hover:not(:disabled) { justify-self: start; background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.remove { margin-left: auto; }
+.danger { background: var(--red); border-color: var(--red); color: var(--bg); }
+dialog { max-width: 28rem; padding: 1.5rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: inherit; }
+dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog .buttons { justify-content: end; }
 [role=switch] { min-height: 0; width: 2.5rem; height: 1.375rem; padding: 2px; border-radius: 1rem; border-color: var(--dim); }
 [role=switch]::before { content: ""; display: block; width: 1rem; height: 1rem; border-radius: 50%; background: var(--dim); }
 [role=switch][aria-checked=true] { background: var(--green); border-color: var(--green); }
@@ -158,6 +163,15 @@ section input, select { font-family: inherit; }
     <p class="error" role="alert"></p>
   </section>
 </main>
+<dialog id="remove" aria-labelledby="remove-title">
+  <h2 id="remove-title"></h2>
+  <p>This turns off its HTTPS address, stops and removes its containers with <code>docker compose down</code> and takes it off the list.</p>
+  <p>Your data is kept: the folder, the .env file and all volumes stay where they are.</p>
+  <form method="dialog" class="buttons">
+    <button value="">Cancel</button>
+    <button value="remove" class="danger"></button>
+  </form>
+</dialog>
 <template id="var">
   <div class="var">
     <label></label>
@@ -184,6 +198,7 @@ section input, select { font-family: inherit; }
       <button data-action="stop">Stop</button>
       <button data-action="restart">Restart</button>
       <button data-action="update">Update</button>
+      <button class="remove" data-action="remove">Remove</button>
     </div>
     <p class="error action-error" role="alert"></p>
     <div class="tabs" role="tablist">
@@ -368,6 +383,7 @@ function createCard(name) {
   for (const button of $$("[data-action]", view)) {
     button.onclick = () => run(view, name, button.dataset.action);
   }
+  $(".remove", view).onclick = () => confirmRemove(view, name);
   for (const tab of $$("[data-tab]", view)) tab.onclick = () => openTab(view, name, tab.dataset.tab);
   $(".env", view).onsubmit = (event) => saveEnv(event, view, name);
   $(".env", view).onclick = ({ target }) => {
@@ -397,13 +413,15 @@ function removeCard(name) {
   view.remove();
   button.remove();
   cards.delete(name);
+  if (!view.hidden) [...cards.values()][0]?.button.click();
 }
 
-function render(app) {
+function render(app, isLocal) {
   const { view, button } = cards.get(app.name) ?? createCard(app.name);
   $(".dot", button).className = "dot " + (app.status ?? "");
   button.title = app.status ?? "unknown";
   $(".status", view).textContent = (app.status ?? "unknown") + (app.running ? `, ${app.action} in progress` : "");
+  $(".remove", view).hidden = !isLocal;
   const local = $(".local", view);
   local.hidden = location.hostname !== "127.0.0.1" && location.hostname !== "localhost";
   local.href = "http://" + (local.textContent = "127.0.0.1:" + app.port);
@@ -421,10 +439,19 @@ function render(app) {
   if (app.running) follow(view, app.name);
 }
 
-async function run(view, name, action) {
+function confirmRemove(view, name) {
+  const dialog = $("#remove");
+  $("h2", dialog).textContent = `Remove ${name}?`;
+  $(".danger", dialog).textContent = `Remove ${name}`;
+  dialog.returnValue = "";
+  dialog.onclose = () => dialog.returnValue && run(view, name, "remove", "/local");
+  dialog.showModal();
+}
+
+async function run(view, name, action, scope = "") {
   setBusy(view, true);
   try {
-    await api(`/apps/${name}/${action}`, "POST");
+    await api(`${scope}/apps/${name}/${action}`, "POST");
     openTab(view, name, "output");
     follow(view, name);
   } catch (e) {
@@ -451,6 +478,7 @@ async function follow(view, name) {
       if (running) await sleep(500);
     }
   } catch (e) {
+    // a removed app is gone from the server too
     append(pre, ["lost the output: " + e.message]);
   }
   following.delete(name);
@@ -556,7 +584,7 @@ async function refresh() {
   try {
     const { apps, error, local } = await api("/apps");
     for (const name of cards.keys()) if (!apps.some((app) => app.name === name)) removeCard(name);
-    apps.forEach(render);
+    apps.forEach((app) => render(app, local));
     $("#open-settings").hidden = $("#open-add").hidden = !local;
     $("#logout").hidden = local;
     $("#empty").hidden = apps.length > 0 || !!error;
