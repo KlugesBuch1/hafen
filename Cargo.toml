@@ -2,6 +2,7 @@
 name = "hafen"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
