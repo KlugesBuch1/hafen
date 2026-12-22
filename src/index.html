@@ -4,8 +4,89 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hafen</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#e9eef1, #0f181e);
+  --card: light-dark(#fbfcfd, #17232b);
+  --line: light-dark(#c7d2d8, #2b3c47);
+  --text: light-dark(#14232c, #dfe8ec);
+  --dim: light-dark(#52656f, #93a7b2);
+  --accent: light-dark(#0b5f86, #7cc4e8);
+  --green: light-dark(#14804a, #46c98a);
+  --red: light-dark(#b9281f, #ff7a6e);
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 54rem; padding: 2rem 1rem 4rem; background: var(--bg); color: var(--text); font: 1rem/1.5 system-ui, sans-serif; }
+header { display: flex; align-items: center; margin-bottom: 1.25rem; }
+h1 { flex: 1; margin: 0; font-size: 1.5rem; }
+h2 { margin: 0; font-size: 1.1rem; }
+article { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1rem; margin-bottom: .75rem; }
+.top { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; }
+.status { color: var(--dim); }
+.status::before { content: ""; display: inline-block; width: .65em; height: .65em; margin-right: .4em; border: 2px solid currentColor; border-radius: 50%; }
+.running, .unhealthy { color: var(--green); }
+.unhealthy { color: var(--red); }
+.running::before, .unhealthy::before { background: currentColor; }
+.error { color: var(--red); overflow-wrap: anywhere; white-space: pre-wrap; margin: .5rem 0 0; }
+.error:empty { display: none; }
+a { color: var(--accent); }
+[hidden] { display: none !important; }
+</style>
 </head>
 <body>
-<h1>Hafen</h1>
+<header><h1>Hafen</h1></header>
+<p id="error" class="error" role="alert"></p>
+<main id="apps"></main>
+<template id="app">
+  <article>
+    <div class="top">
+      <h2></h2>
+      <span class="status"></span>
+    </div>
+    <p class="error state-error"></p>
+  </article>
+</template>
+<script>
+const $ = (selector, root = document) => root.querySelector(selector);
+const cards = new Map();
+
+async function api(path) {
+  const response = await fetch("/api" + path);
+  if (!response.ok) throw new Error(await response.text() || response.statusText);
+  return response.json();
+}
+
+function createCard(name) {
+  const card = $("#app").content.cloneNode(true).firstElementChild;
+  $("h2", card).textContent = name;
+  $("#apps").append(card);
+  cards.set(name, card);
+  return card;
+}
+
+function render(app) {
+  const card = cards.get(app.name) ?? createCard(app.name);
+  const status = $(".status", card);
+  status.textContent = app.status ?? "unknown";
+  status.className = "status " + (app.status ?? "");
+  $(".state-error", card).textContent = app.error ?? "";
+}
+
+async function refresh() {
+  try {
+    (await api("/apps")).forEach(render);
+    $("#error").textContent = "";
+  } catch (e) {
+    $("#error").textContent = "Can't load the apps: " + e.message;
+  }
+}
+
+async function poll() {
+  if (!document.hidden) await refresh();
+  setTimeout(poll, 4000);
+}
+poll();
+</script>
 </body>
 </html>
