@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hafen</title>
+<link rel="icon" href="data:,">
 <style>
 :root {
   color-scheme: light dark;
@@ -74,6 +75,7 @@ pre { max-height: 22rem; overflow: auto; margin: .75rem 0 0; padding: .75rem; ba
     <div class="top">
       <h2></h2>
       <span class="status"></span>
+      <a class="local" target="_blank" rel="noopener"></a>
     </div>
     <p class="error state-error"></p>
     <div class="https">
@@ -266,6 +268,9 @@ function render(app) {
   const status = $(".status", card);
   status.textContent = (app.status ?? "unknown") + (app.running ? `, ${app.action} in progress` : "");
   status.className = "status " + (app.status ?? "");
+  const local = $(".local", card);
+  local.hidden = location.hostname !== "127.0.0.1" && location.hostname !== "localhost";
+  local.href = "http://" + (local.textContent = "127.0.0.1:" + app.port);
   $(".state-error", card).textContent = app.error ?? "";
   const { url, error } = app.https;
   const toggle = $("[role=switch]", card);
