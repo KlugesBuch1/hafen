@@ -13,6 +13,7 @@ pub enum Status {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Container {
+    name: String,
     state: String,
     #[serde(default)]
     health: String,
@@ -20,12 +21,13 @@ struct Container {
     exit_code: i32,
 }
 
-pub async fn status(app: &App) -> Result<Status, String> {
+/// State of an app and the names of its containers.
+pub async fn status(app: &App) -> Result<(Status, Vec<String>), String> {
     let output = compose::output(app, &["ps", "--all", "--format", "json"]).await?;
     parse(&output).map_err(|e| format!("unexpected docker compose output: {e}"))
 }
 
-fn parse(output: &str) -> serde_json::Result<Status> {
+fn parse(output: &str) -> serde_json::Result<(Status, Vec<String>)> {
     // compose prints one object per line since 2.21 and an array before that
     let containers: Vec<Container> = if output.trim_start().starts_with('[') {
         serde_json::from_str(output)?
@@ -41,11 +43,12 @@ fn parse(output: &str) -> serde_json::Result<Status> {
         "exited" => running && c.exit_code != 0,
         _ => false,
     });
-    Ok(match (broken, running) {
+    let status = match (broken, running) {
         (true, _) => Status::Unhealthy,
         (false, true) => Status::Running,
         (false, false) => Status::Stopped,
-    })
+    };
+    Ok((status, containers.into_iter().map(|c| c.name).collect()))
 }
 
 #[cfg(test)]
@@ -75,7 +78,7 @@ mod tests {
             (format!("[{ok},{sick}]"), Status::Unhealthy),
             ("[]".into(), Status::Stopped),
         ] {
-            assert_eq!(parse(&output).unwrap(), expected, "{output}");
+            assert_eq!(parse(&output).unwrap().0, expected, "{output}");
         }
         assert!(parse("no json").is_err());
     }

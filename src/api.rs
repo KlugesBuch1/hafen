@@ -21,6 +21,7 @@ use crate::{
     config::{App, Config},
     envfile,
     jobs::{Job, Step, step},
+    stats::{Stats, stats},
     status::{Status, status},
     tailscale::{self, Https, Serve},
 };
@@ -97,6 +98,7 @@ struct AppInfo {
     name: String,
     port: u16,
     status: Option<Status>,
+    containers: Vec<String>,
     error: Option<String>,
     https: Https,
     action: String,
@@ -107,6 +109,7 @@ struct AppInfo {
 pub fn router(apps: Apps) -> Router {
     Router::new()
         .route("/api/apps", get(list))
+        .route("/api/stats", get(usage))
         .route("/api/apps/{name}/output", get(output))
         .route("/api/apps/{name}/logs", get(logs))
         .route("/api/apps/{name}/env", get(read_env).post(save_env))
@@ -124,6 +127,13 @@ fn find(apps: &Apps, name: &str) -> Result<Arc<Entry>, Error> {
     entry.ok_or((StatusCode::NOT_FOUND, "no such app".into()))
 }
 
+async fn usage() -> Result<Json<Stats>, Error> {
+    stats()
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))
+}
+
 fn begin(entry: &Entry, action: &str) -> Result<(), Error> {
     let busy = || {
         (
@@ -135,9 +145,9 @@ fn begin(entry: &Entry, action: &str) -> Result<(), Error> {
 }
 
 async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
-    let (status, error) = match status(&entry.app).await {
-        Ok(status) => (Some(status), None),
-        Err(error) => (None, Some(error)),
+    let (status, containers, error) = match status(&entry.app).await {
+        Ok((status, containers)) => (Some(status), containers, None),
+        Err(error) => (None, vec![], Some(error)),
     };
     let https = match &*serve {
         Ok(serve) => tailscale::https(serve, &entry.app),
@@ -151,6 +161,7 @@ async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
         name: entry.app.name.clone(),
         port: entry.app.port,
         status,
+        containers,
         error,
         https,
         action: job.action,
