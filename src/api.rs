@@ -88,13 +88,23 @@ async fn list(State(apps): State<Apps>) -> Json<Vec<AppInfo>> {
     Json(infos)
 }
 
-fn steps(action: &str) -> Option<Vec<Step>> {
+fn in_git_repo(folder: &std::path::Path) -> bool {
+    folder
+        .canonicalize()
+        .is_ok_and(|folder| folder.ancestors().any(|dir| dir.join(".git").exists()))
+}
+
+fn steps(app: &App, action: &str) -> Option<Vec<Step>> {
     Some(match action {
         "start" => vec![step(&["docker", "compose", "up", "-d"])],
         "stop" => vec![step(&["docker", "compose", "stop"])],
         "restart" => vec![step(&["docker", "compose", "up", "-d", "--force-recreate"])],
         "update" => vec![
-            step(&["git", "pull", "--ff-only"]),
+            if in_git_repo(&app.folder) {
+                step(&["git", "pull", "--ff-only"])
+            } else {
+                step(&["docker", "compose", "pull", "--ignore-buildable"])
+            },
             step(&["docker", "compose", "build", "--pull"]),
             step(&["docker", "compose", "up", "-d"]),
         ],
@@ -107,7 +117,8 @@ async fn run_action(
     Path((name, action)): Path<(String, String)>,
 ) -> Result<StatusCode, Error> {
     let entry = find(&apps, &name)?;
-    let steps = steps(&action).ok_or((StatusCode::NOT_FOUND, "no such action".into()))?;
+    let steps =
+        steps(&entry.app, &action).ok_or((StatusCode::NOT_FOUND, "no such action".into()))?;
     if !entry.job.begin(&action) {
         return Err((StatusCode::CONFLICT, format!("{name} is still busy")));
     }
@@ -139,4 +150,38 @@ async fn output(
         error: job.error,
         lines,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn update(folder: &std::path::Path) -> Vec<String> {
+        let app = App {
+            name: "x".into(),
+            folder: folder.into(),
+            port: 1,
+            https_port: 1,
+        };
+        steps(&app, "update")
+            .unwrap()
+            .iter()
+            .map(|step| step.join(" "))
+            .collect()
+    }
+
+    #[test]
+    fn update_steps() {
+        let repo = std::env::temp_dir().join(format!("hafen-steps-{}", std::process::id()));
+        std::fs::create_dir_all(repo.join("deploy")).unwrap();
+        let rest = ["docker compose build --pull", "docker compose up -d"];
+        let plain = update(&repo.join("deploy"));
+        std::fs::create_dir(repo.join(".git")).unwrap();
+        let git = update(&repo.join("deploy"));
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert_eq!(plain[0], "docker compose pull --ignore-buildable");
+        assert_eq!(plain[1..], rest);
+        assert_eq!(git[0], "git pull --ff-only");
+        assert_eq!(git[1..], rest);
+    }
 }
