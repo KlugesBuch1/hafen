@@ -4,6 +4,7 @@ mod api;
 mod auth;
 mod autostart;
 mod command;
+mod compose;
 mod config;
 mod envfile;
 mod jobs;

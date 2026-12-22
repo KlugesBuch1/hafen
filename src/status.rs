@@ -1,8 +1,6 @@
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 
-use crate::command::capture;
+use crate::{compose, config::App};
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -22,13 +20,8 @@ struct Container {
     exit_code: i32,
 }
 
-pub async fn status(folder: &Path) -> Result<Status, String> {
-    let output = capture(
-        folder,
-        "docker",
-        &["compose", "ps", "--all", "--format", "json"],
-    )
-    .await?;
+pub async fn status(app: &App) -> Result<Status, String> {
+    let output = compose::output(app, &["ps", "--all", "--format", "json"]).await?;
     parse(&output).map_err(|e| format!("unexpected docker compose output: {e}"))
 }
 

@@ -2,6 +2,8 @@ use std::{collections::HashSet, fs, path::Path, path::PathBuf};
 
 use serde::Deserialize;
 
+use crate::compose;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -18,16 +20,11 @@ pub struct App {
     pub folder: PathBuf,
     pub port: u16,
     pub https_port: u16,
+    /// Compose file that Hafen adds on top, it changes the port without touching the app's own files.
+    pub override_file: Option<PathBuf>,
 }
 
 pub const DEFAULT_PORT: u16 = 4700;
-/// The names docker compose looks for.
-const COMPOSE_FILES: [&str; 4] = [
-    "compose.yaml",
-    "compose.yml",
-    "docker-compose.yml",
-    "docker-compose.yaml",
-];
 
 fn default_port() -> u16 {
     DEFAULT_PORT
@@ -40,6 +37,7 @@ impl Config {
         let base = path.parent().unwrap_or(Path::new(""));
         for app in &mut config.apps {
             app.folder = base.join(&app.folder);
+            app.override_file = app.override_file.as_ref().map(|file| base.join(file));
         }
         Ok(config)
     }
@@ -50,10 +48,7 @@ impl Config {
             .folder
             .to_str()
             .ok_or("the folder name is not valid unicode")?;
-        if !COMPOSE_FILES
-            .iter()
-            .any(|file| app.folder.join(file).is_file())
-        {
+        if !compose::has_file(&app.folder) {
             return Err(format!("there is no compose file in {folder}"));
         }
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -111,9 +106,16 @@ fn append(text: &str, app: &App, folder: &str) -> String {
     } else {
         "\n"
     };
+    let override_file = app
+        .override_file
+        .as_ref()
+        .map(|file| format!("override_file = '{}'\n", file.display()));
     format!(
-        "{text}{gap}\n[[apps]]\nname = \"{}\"\nfolder = {folder}\nport = {}\nhttps_port = {}\n",
-        app.name, app.port, app.https_port
+        "{text}{gap}\n[[apps]]\nname = \"{}\"\nfolder = {folder}\nport = {}\nhttps_port = {}\n{}",
+        app.name,
+        app.port,
+        app.https_port,
+        override_file.unwrap_or_default()
     )
 }
 
@@ -165,6 +167,7 @@ mod tests {
                 folder: folder.into(),
                 port: 3001,
                 https_port: 8444,
+                override_file: Some("overrides/new.yaml".into()),
             };
             let old = format!("# mine\n{}", app("one", 3000, 8443).trim_end());
             let text = append(&old, &new, folder);
@@ -172,6 +175,10 @@ mod tests {
             assert_eq!(
                 Config::parse(&text).unwrap().apps[1].folder,
                 Path::new(folder)
+            );
+            assert_eq!(
+                Config::parse(&text).unwrap().apps[1].override_file,
+                new.override_file
             );
         }
     }

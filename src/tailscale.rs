@@ -85,6 +85,7 @@ mod tests {
             folder: ".".into(),
             port,
             https_port,
+            override_file: None,
         };
         https(&parse(output).unwrap(), &app)
     }

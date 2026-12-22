@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 
 use crate::{
     auth::IsLocal,
-    command::capture,
+    compose::{self, compose},
     config::{App, Config},
     envfile,
     jobs::{Job, Step, step},
@@ -134,7 +134,7 @@ fn begin(entry: &Entry, action: &str) -> Result<(), Error> {
 }
 
 async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
-    let (status, error) = match status(&entry.app.folder).await {
+    let (status, error) = match status(&entry.app).await {
         Ok(status) => (Some(status), None),
         Err(error) => (None, Some(error)),
     };
@@ -204,17 +204,17 @@ async fn check_https_port(app: &App) -> Result<(), Error> {
 
 fn steps(app: &App, action: &str) -> Option<Vec<Step>> {
     Some(match action {
-        "start" => vec![step(&["docker", "compose", "up", "-d"])],
-        "stop" => vec![step(&["docker", "compose", "stop"])],
-        "restart" => vec![step(&["docker", "compose", "up", "-d", "--force-recreate"])],
+        "start" => vec![compose(app, &["up", "-d"])],
+        "stop" => vec![compose(app, &["stop"])],
+        "restart" => vec![compose(app, &["up", "-d", "--force-recreate"])],
         "update" => vec![
             if in_git_repo(&app.folder) {
                 step(&["git", "pull", "--ff-only"])
             } else {
-                step(&["docker", "compose", "pull", "--ignore-buildable"])
+                compose(app, &["pull", "--ignore-buildable"])
             },
-            step(&["docker", "compose", "build", "--pull"]),
-            step(&["docker", "compose", "up", "-d"]),
+            compose(app, &["build", "--pull"]),
+            compose(app, &["up", "-d"]),
         ],
         "https-on" => {
             let port = format!("--https={}", app.https_port);
@@ -281,13 +281,8 @@ async fn output(
 }
 
 async fn logs(State(apps): State<Apps>, Path(name): Path<String>) -> Result<Json<String>, Error> {
-    let folder = &find(&apps, &name)?.app.folder;
-    let logs = capture(
-        folder,
-        "docker",
-        &["compose", "logs", "--no-color", "--tail", "300"],
-    )
-    .await;
+    let app = &find(&apps, &name)?.app;
+    let logs = compose::output(app, &["logs", "--no-color", "--tail", "300"]).await;
     logs.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY, e))
 }
 
@@ -326,7 +321,7 @@ async fn save_env(
         entry.job.finish(Err(e.clone()));
         return Err((StatusCode::UNPROCESSABLE_ENTITY, e));
     }
-    let steps = vec![step(&["docker", "compose", "up", "-d"])];
+    let steps = vec![compose(&entry.app, &["up", "-d"])];
     tokio::spawn(async move { entry.job.run(entry.app.folder.clone(), steps).await });
     Ok(StatusCode::ACCEPTED)
 }
@@ -341,6 +336,7 @@ mod tests {
             folder: folder.into(),
             port: 1,
             https_port: 1,
+            override_file: None,
         };
         steps(&app, "update")
             .unwrap()

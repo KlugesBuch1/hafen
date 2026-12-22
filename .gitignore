@@ -2,6 +2,7 @@
 /hafen.toml
 /hafen.password
 /backups
+/overrides
 .env
 .env.*
 *.exe
