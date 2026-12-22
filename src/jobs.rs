@@ -4,7 +4,10 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use tokio::process::Command;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, BufReader},
+    process::Command,
+};
 
 pub type Step = Vec<String>;
 
@@ -21,6 +24,7 @@ pub struct State {
     pub action: String,
     pub running: bool,
     pub error: Option<String>,
+    pub lines: Vec<String>,
 }
 
 impl Job {
@@ -33,7 +37,7 @@ impl Job {
         *state = State {
             action: action.into(),
             running: true,
-            error: None,
+            ..State::default()
         };
         true
     }
@@ -42,12 +46,54 @@ impl Job {
     pub async fn run(&self, folder: PathBuf, steps: Vec<Step>) {
         let mut result = Ok(());
         for step in steps {
-            result = run_step(&folder, &step).await;
+            result = self.run_step(&folder, &step).await;
             if result.is_err() {
                 break;
             }
         }
         self.finish(result);
+    }
+
+    async fn run_step(&self, folder: &PathBuf, step: &Step) -> Result<(), String> {
+        let line = step.join(" ");
+        self.push(format!("> {line}"));
+        let mut child = Command::new(&step[0])
+            .args(&step[1..])
+            .current_dir(folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("can't run {line}: {e}"))?;
+        let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let (_, _, status) = tokio::join!(self.read(stdout), self.read(stderr), child.wait());
+        let status = status.map_err(|e| format!("{line}: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("{line} failed ({status})"))
+        }
+    }
+
+    async fn read(&self, pipe: impl AsyncRead + Unpin) {
+        let mut pipe = BufReader::new(pipe);
+        let mut line = Vec::new();
+        while pipe.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
+            let text = String::from_utf8_lossy(&line);
+            // progress bars redraw one line with \r, only the last state matters
+            self.push(
+                text.trim_end()
+                    .rsplit('\r')
+                    .next()
+                    .unwrap_or_default()
+                    .into(),
+            );
+            line.clear();
+        }
+    }
+
+    fn push(&self, line: String) {
+        self.lock().lines.push(line);
     }
 
     pub fn finish(&self, result: Result<(), String>) {
@@ -65,24 +111,6 @@ impl Job {
     }
 }
 
-async fn run_step(folder: &PathBuf, step: &Step) -> Result<(), String> {
-    let line = step.join(" ");
-    let output = Command::new(&step[0])
-        .args(&step[1..])
-        .current_dir(folder)
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .map_err(|e| format!("can't run {line}: {e}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(format!(
-        "{line} failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +123,33 @@ mod tests {
         job.run(".".into(), vec![step(&["git", "--version"])]).await;
         assert_eq!(job.state().error, None);
         assert!(job.begin("stop"));
+    }
+
+    #[tokio::test]
+    async fn stops_at_the_first_failing_step() {
+        let job = Job::default();
+        job.begin("update");
+        let steps = vec![
+            step(&["git", "--version"]),
+            step(&["git", "nonsense"]),
+            step(&["git", "--exec-path"]),
+        ];
+        job.run(".".into(), steps).await;
+        let state = job.state();
+        assert!(!state.running);
+        assert!(state.error.unwrap().starts_with("git nonsense failed"));
+        assert!(
+            state
+                .lines
+                .iter()
+                .any(|line| line.starts_with("git version"))
+        );
+        assert!(
+            state
+                .lines
+                .iter()
+                .any(|line| line.contains("not a git command"))
+        );
+        assert!(!state.lines.contains(&"> git --exec-path".to_string()));
     }
 }

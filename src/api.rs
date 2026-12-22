@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::{
@@ -47,6 +47,7 @@ pub fn router(config: Config) -> Router {
         .collect();
     Router::new()
         .route("/api/apps", get(list))
+        .route("/api/apps/{name}/output", get(output))
         .route("/api/apps/{name}/{action}", post(run_action))
         .with_state(Arc::new(apps))
 }
@@ -107,4 +108,30 @@ async fn run_action(
     }
     tokio::spawn(async move { entry.job.run(entry.app.folder.clone(), steps).await });
     Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
+struct From {
+    from: usize,
+}
+
+#[derive(Serialize)]
+struct Output {
+    running: bool,
+    error: Option<String>,
+    lines: Vec<String>,
+}
+
+async fn output(
+    State(apps): State<Apps>,
+    Path(name): Path<String>,
+    Query(From { from }): Query<From>,
+) -> Result<Json<Output>, Error> {
+    let job = find(&apps, &name)?.job.state();
+    let lines = job.lines.into_iter().skip(from).collect();
+    Ok(Json(Output {
+        running: job.running,
+        error: job.error,
+        lines,
+    }))
 }
