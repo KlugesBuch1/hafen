@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::{
+    command::capture,
     config::{App, Config},
     jobs::{Job, Step, step},
     status::{Status, status},
@@ -48,6 +49,7 @@ pub fn router(config: Config) -> Router {
     Router::new()
         .route("/api/apps", get(list))
         .route("/api/apps/{name}/output", get(output))
+        .route("/api/apps/{name}/logs", get(logs))
         .route("/api/apps/{name}/{action}", post(run_action))
         .with_state(Arc::new(apps))
 }
@@ -150,6 +152,17 @@ async fn output(
         error: job.error,
         lines,
     }))
+}
+
+async fn logs(State(apps): State<Apps>, Path(name): Path<String>) -> Result<Json<String>, Error> {
+    let folder = &find(&apps, &name)?.app.folder;
+    let logs = capture(
+        folder,
+        "docker",
+        &["compose", "logs", "--no-color", "--tail", "300"],
+    )
+    .await;
+    logs.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY, e))
 }
 
 #[cfg(test)]

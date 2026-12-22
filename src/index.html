@@ -54,8 +54,10 @@ button:disabled { opacity: .45; cursor: default; }
       <button data-action="stop">Stop</button>
       <button data-action="restart">Restart</button>
       <button data-action="update">Update</button>
+      <button class="toggle-logs" aria-expanded="false">Logs</button>
     </div>
     <p class="error action-error" role="alert"></p>
+    <pre class="logs" tabindex="0" aria-label="Logs" hidden></pre>
     <pre class="output" tabindex="0" aria-label="Command output" hidden></pre>
   </article>
 </template>
@@ -104,6 +106,25 @@ async function follow(card, name) {
   refresh();
 }
 
+async function toggleLogs(card, name) {
+  const pre = $(".logs", card);
+  pre.hidden = !pre.hidden;
+  $(".toggle-logs", card).setAttribute("aria-expanded", !pre.hidden);
+  for (const id = (pre.run = {}); !pre.hidden && pre.run === id;) {
+    let text;
+    try {
+      text = (await api(`/apps/${name}/logs`)) || "No logs yet.";
+    } catch (e) {
+      text = e.message;
+    }
+    if (text !== pre.textContent) {
+      pre.textContent = "";
+      append(pre, [text.trimEnd()]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+}
+
 function append(pre, lines) {
   if (!lines.length) return;
   const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
@@ -121,6 +142,7 @@ function createCard(name) {
   for (const button of card.querySelectorAll("[data-action]")) {
     button.onclick = () => run(card, name, button.dataset.action);
   }
+  $(".toggle-logs", card).onclick = () => toggleLogs(card, name);
   $("#apps").append(card);
   cards.set(name, card);
   return card;
