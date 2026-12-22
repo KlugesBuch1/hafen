@@ -1,8 +1,11 @@
+mod api;
+mod command;
 mod config;
+mod status;
 
 use std::{env, path::PathBuf, process};
 
-use axum::{Router, response::Html, routing::get};
+use axum::{response::Html, routing::get};
 use config::Config;
 use tokio::net::TcpListener;
 
@@ -18,14 +21,11 @@ async fn main() {
 async fn run(path: PathBuf) -> Result<(), String> {
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
     let config = Config::load(&path)?;
-    let app = Router::new().route("/", get(async || Html(include_str!("index.html"))));
-    let listener = TcpListener::bind(("127.0.0.1", config.port))
+    let port = config.port;
+    let app = api::router(config).route("/", get(async || Html(include_str!("index.html"))));
+    let listener = TcpListener::bind(("127.0.0.1", port))
         .await
-        .map_err(|e| format!("port {}: {e}", config.port))?;
-    println!(
-        "hafen on http://127.0.0.1:{} with {} apps",
-        config.port,
-        config.apps.len()
-    );
+        .map_err(|e| format!("port {port}: {e}"))?;
+    println!("hafen on http://127.0.0.1:{port}");
     axum::serve(listener, app).await.map_err(|e| e.to_string())
 }
