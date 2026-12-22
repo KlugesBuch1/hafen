@@ -43,6 +43,8 @@ article { display: flex; flex-direction: column; min-height: 0; }
 .top, .buttons, .https, .tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .top { gap: .25rem .9rem; }
 .https { gap: .25rem .6rem; margin-top: .75rem; overflow-wrap: anywhere; }
+.addresses { display: flex; flex-wrap: wrap; gap: .1rem 1.25rem; margin: .5rem 0 0; color: var(--dim); }
+.addresses a, .https a { user-select: text; }
 .https .error { margin: 0; }
 .buttons { margin-top: 1rem; }
 
@@ -203,6 +205,7 @@ section input, select { font-family: inherit; }
       <a target="_blank" rel="noopener"></a>
       <span class="error https-error"></span>
     </div>
+    <p class="addresses"></p>
     <div class="buttons">
       <button data-action="start">Start</button>
       <button data-action="stop">Stop</button>
@@ -428,7 +431,24 @@ function removeCard(name) {
   if (!view.hidden) [...cards.values()][0]?.button.click();
 }
 
-function render(app, isLocal) {
+function showAddresses(view, app, ips) {
+  const lines = Object.entries(ips).filter(([, ip]) => ip).map(([label, ip]) => {
+    const link = Object.assign(document.createElement("a"), { target: "_blank", rel: "noopener" });
+    link.href = link.textContent = `http://${ip}:${app.port}`;
+    const line = document.createElement("span");
+    line.append(label + ": ", link);
+    return line;
+  });
+  const element = $(".addresses", view);
+  const text = app.local_only ? "This port only answers on the PC itself. Other devices need HTTPS." : "";
+  // left alone while nothing changes, so an address can be selected
+  const key = text || lines.map((line) => line.textContent).join();
+  if (element.dataset.key === key) return;
+  element.dataset.key = key;
+  element.replaceChildren(...(text ? [text] : lines));
+}
+
+function render(app, isLocal, ips) {
   const card = cards.get(app.name) ?? createCard(app.name);
   const { view, button } = card;
   card.containers = app.containers;
@@ -448,6 +468,7 @@ function render(app, isLocal) {
   link.textContent = url ?? "";
   link.href = url ?? "";
   $(".https-error", view).textContent = error ?? "";
+  showAddresses(view, app, ips);
   $(".action-error", view).textContent = app.action_error ?? "";
   setBusy(view, app.running);
   if (app.running) follow(view, app.name);
@@ -596,9 +617,10 @@ function sleep(ms) {
 async function refresh() {
   if (!$("#login").hidden) return;
   try {
-    const { apps, error, local } = await api("/apps");
+    const { apps, error, local, tailscale_ip, network_ip } = await api("/apps");
     for (const name of cards.keys()) if (!apps.some((app) => app.name === name)) removeCard(name);
-    apps.forEach((app) => render(app, local));
+    const ips = { Tailscale: tailscale_ip, "Home network": network_ip };
+    apps.forEach((app) => render(app, local, ips));
     $("#open-settings").hidden = $("#open-add").hidden = !local;
     $("#logout").hidden = local;
     $("#empty").hidden = apps.length > 0 || !!error;

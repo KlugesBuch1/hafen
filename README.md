@@ -57,6 +57,8 @@ Before `.env` is changed, the old one is copied to `backups` next to `hafen.toml
 
 ## Other devices
 
+Each app shows its Tailscale and home network address. They work without the HTTPS switch, unless the compose file binds the port to `127.0.0.1`. The Tailscale address only works for devices in your tailnet.
+
 Hafen only listens on `127.0.0.1`. Set a password in the settings, then share it with your tailnet:
 
 ```powershell
