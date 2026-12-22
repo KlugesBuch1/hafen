@@ -30,6 +30,12 @@ article { background: var(--card); border: 1px solid var(--line); border-radius:
 .running::before, .unhealthy::before { background: currentColor; }
 .error { color: var(--red); overflow-wrap: anywhere; white-space: pre-wrap; margin: .5rem 0 0; }
 .error:empty { display: none; }
+.https { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .6rem; margin-top: .6rem; overflow-wrap: anywhere; }
+.https .error { margin: 0; }
+[role=switch] { min-height: 0; width: 2.75rem; height: 1.5rem; padding: 2px; border-radius: 1rem; }
+[role=switch]::before { content: ""; display: block; width: 1.125rem; height: 1.125rem; border-radius: 50%; background: var(--dim); }
+[role=switch][aria-checked=true] { background: var(--green); border-color: var(--green); }
+[role=switch][aria-checked=true]::before { margin-left: auto; background: var(--card); }
 .buttons { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
 button { min-height: 2.25rem; padding: 0 .85rem; border: 1px solid var(--line); border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
@@ -49,6 +55,12 @@ button:disabled { opacity: .45; cursor: default; }
       <span class="status"></span>
     </div>
     <p class="error state-error"></p>
+    <div class="https">
+      <button role="switch" aria-checked="false" data-action="https-on"></button>
+      <span>HTTPS</span>
+      <a target="_blank" rel="noopener"></a>
+      <span class="error https-error"></span>
+    </div>
     <div class="buttons">
       <button data-action="start">Start</button>
       <button data-action="stop">Stop</button>
@@ -143,6 +155,7 @@ function setBusy(card, busy) {
 function createCard(name) {
   const card = $("#app").content.cloneNode(true).firstElementChild;
   $("h2", card).textContent = name;
+  $("[role=switch]", card).setAttribute("aria-label", `HTTPS for ${name}`);
   for (const button of card.querySelectorAll("[data-action]")) {
     button.onclick = () => run(card, name, button.dataset.action);
   }
@@ -158,6 +171,14 @@ function render(app) {
   status.textContent = (app.status ?? "unknown") + (app.running ? `, ${app.action} in progress` : "");
   status.className = "status " + (app.status ?? "");
   $(".state-error", card).textContent = app.error ?? "";
+  const { url, error } = app.https;
+  const toggle = $("[role=switch]", card);
+  toggle.setAttribute("aria-checked", !!url);
+  toggle.dataset.action = url ? "https-off" : "https-on";
+  const link = $(".https a", card);
+  link.textContent = url ?? "";
+  link.href = url ?? "";
+  $(".https-error", card).textContent = error ?? "";
   $(".action-error", card).textContent = app.action_error ?? "";
   setBusy(card, app.running);
   if (app.running) follow(card, app.name);
