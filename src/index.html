@@ -55,6 +55,7 @@ button:disabled { opacity: .45; cursor: default; }
       <button data-action="restart">Restart</button>
     </div>
     <p class="error action-error" role="alert"></p>
+    <pre class="output" tabindex="0" aria-label="Command output" hidden></pre>
   </article>
 </template>
 <script>
@@ -72,11 +73,41 @@ async function run(card, name, action) {
   setBusy(card, true);
   try {
     await api(`/apps/${name}/${action}`, "POST");
-    await refresh();
+    follow(card, name);
   } catch (e) {
     setBusy(card, false);
     $(".action-error", card).textContent = e.message;
   }
+}
+
+const following = new Set();
+
+async function follow(card, name) {
+  if (following.has(name)) return;
+  following.add(name);
+  const pre = $(".output", card);
+  pre.textContent = "";
+  pre.hidden = false;
+  try {
+    for (let from = 0, running = true; running;) {
+      const job = await api(`/apps/${name}/output?from=${from}`);
+      append(pre, job.lines);
+      from += job.lines.length;
+      running = job.running;
+      if (running) await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  } catch (e) {
+    append(pre, ["lost the output: " + e.message]);
+  }
+  following.delete(name);
+  refresh();
+}
+
+function append(pre, lines) {
+  if (!lines.length) return;
+  const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
+  pre.append(lines.join("\n") + "\n");
+  if (atEnd) pre.scrollTop = pre.scrollHeight;
 }
 
 function setBusy(card, busy) {
@@ -102,6 +133,7 @@ function render(app) {
   $(".state-error", card).textContent = app.error ?? "";
   $(".action-error", card).textContent = app.action_error ?? "";
   setBusy(card, app.running);
+  if (app.running) follow(card, app.name);
 }
 
 async function refresh() {
