@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{collections::BTreeMap, fs, io::ErrorKind, ops::Range, path::Path, time::SystemTime};
 
 /// One `KEY=value` of a .env file. Follows the rules docker compose uses.
 #[derive(Debug, PartialEq)]
@@ -10,6 +10,43 @@ pub struct Var {
     template: bool,
     /// Where the value sits in the file, quotes included.
     span: Range<usize>,
+}
+
+/// The .env of an app, None if there is no such file.
+pub fn read(folder: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(folder.join(".env")) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("can't read .env: {e}")),
+    }
+}
+
+/// Backups live next to hafen.toml, in the app folder they could end up in its git repo or image.
+pub fn save(
+    folder: &Path,
+    backups: &Path,
+    changes: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let old = read(folder)?;
+    let mut new = old.clone().unwrap_or_default();
+    for (key, value) in changes {
+        new = set(&new, key, value)?;
+    }
+    if let Some(old) = old {
+        let time = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        fs::create_dir_all(backups)
+            .and_then(|_| fs::write(backups.join(format!("{time}.env")), old))
+            .map_err(|e| format!("can't back up .env, nothing was changed: {e}"))?;
+    }
+    fs::write(folder.join(".env"), new).map_err(|e| {
+        format!(
+            "can't write .env, the old one is in {}: {e}",
+            backups.display()
+        )
+    })
 }
 
 /// Lists the variables in file order. If a key is set twice only the last one counts.

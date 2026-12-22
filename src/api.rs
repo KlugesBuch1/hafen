@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::ErrorKind,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -292,14 +291,6 @@ async fn logs(State(apps): State<Apps>, Path(name): Path<String>) -> Result<Json
     logs.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY, e))
 }
 
-fn env_text(app: &App) -> Result<Option<String>, String> {
-    match fs::read_to_string(app.folder.join(".env")) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("can't read .env: {e}")),
-    }
-}
-
 #[derive(Serialize)]
 struct EnvVar {
     key: String,
@@ -311,7 +302,8 @@ async fn read_env(
     Path(name): Path<String>,
 ) -> Result<Json<Vec<EnvVar>>, Error> {
     let entry = find(&apps, &name)?;
-    let vars = env_text(&entry.app).and_then(|text| envfile::parse(&text.unwrap_or_default()));
+    let vars =
+        envfile::read(&entry.app.folder).and_then(|text| envfile::parse(&text.unwrap_or_default()));
     let vars = vars.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     Ok(Json(
         vars.into_iter()
@@ -323,30 +315,6 @@ async fn read_env(
     ))
 }
 
-/// Backups live next to hafen.toml, in the app folder they could end up in its git repo or image.
-fn write_env(entry: &Entry, changes: &BTreeMap<String, String>) -> Result<(), String> {
-    let old = env_text(&entry.app)?;
-    let mut new = old.clone().unwrap_or_default();
-    for (key, value) in changes {
-        new = envfile::set(&new, key, value)?;
-    }
-    if let Some(old) = old {
-        let time = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_millis();
-        fs::create_dir_all(&entry.backups)
-            .and_then(|_| fs::write(entry.backups.join(format!("{time}.env")), old))
-            .map_err(|e| format!("can't back up .env, nothing was changed: {e}"))?;
-    }
-    fs::write(entry.app.folder.join(".env"), new).map_err(|e| {
-        format!(
-            "can't write .env, the old one is in {}: {e}",
-            entry.backups.display()
-        )
-    })
-}
-
 async fn save_env(
     State(apps): State<Apps>,
     Path(name): Path<String>,
@@ -354,7 +322,7 @@ async fn save_env(
 ) -> Result<StatusCode, Error> {
     let entry = find(&apps, &name)?;
     begin(&entry, "credentials")?;
-    if let Err(e) = write_env(&entry, &changes) {
+    if let Err(e) = envfile::save(&entry.app.folder, &entry.backups, &changes) {
         entry.job.finish(Err(e.clone()));
         return Err((StatusCode::UNPROCESSABLE_ENTITY, e));
     }
