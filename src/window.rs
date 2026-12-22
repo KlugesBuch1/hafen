@@ -1,10 +1,14 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use tao::{
     dpi::LogicalSize,
-    event::{Event, WindowEvent},
+    event::{Event, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     window::{Icon, Window, WindowBuilder},
+};
+use tray_icon::{
+    MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{Menu, MenuEvent, MenuItem},
 };
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, cookie::Cookie};
 
@@ -12,6 +16,7 @@ const ICON: &[u8] = include_bytes!("../assets/icon.rgba");
 
 pub enum Action {
     Show,
+    Quit,
 }
 
 pub enum Page {
@@ -29,22 +34,67 @@ pub fn event_loop() -> EventLoop<Action> {
 
 pub type Proxy = EventLoopProxy<Action>;
 
-pub fn run(event_loop: EventLoop<Action>, page: Page, data: PathBuf) -> ! {
+pub fn run(event_loop: EventLoop<Action>, page: Page, data: PathBuf, hidden: bool) -> ! {
     let mut context = WebContext::new(Some(data));
     let mut open = None;
+    let mut tray = None;
+    let proxy = event_loop.create_proxy();
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::NewEvents(tao::event::StartCause::Init) | Event::UserEvent(Action::Show) => {
-                show(&mut open, target, &page, &mut context)
+            Event::NewEvents(StartCause::Init) => {
+                match create_tray(&proxy) {
+                    Ok(icon) => tray = Some(icon),
+                    Err(e) => eprintln!("can't add the tray icon: {e}"),
+                }
+                if !hidden || tray.is_none() {
+                    show(&mut open, target, &page, &mut context);
+                }
             }
+            Event::UserEvent(Action::Show) => show(&mut open, target, &page, &mut context),
+            Event::UserEvent(Action::Quit) => *flow = ControlFlow::Exit,
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } => *flow = ControlFlow::Exit,
+            } => {
+                open = None;
+                if tray.is_none() {
+                    *flow = ControlFlow::Exit;
+                }
+            }
             _ => {}
         }
     })
+}
+
+fn create_tray(proxy: &Proxy) -> Result<TrayIcon, Box<dyn std::error::Error>> {
+    let menu = Menu::new();
+    menu.append(&MenuItem::with_id("open", "Open Hafen", true, None))?;
+    menu.append(&MenuItem::with_id("quit", "Quit", true, None))?;
+    let events = proxy.clone();
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+        let _ = events.send_event(if event.id == "quit" {
+            Action::Quit
+        } else {
+            Action::Show
+        });
+    })));
+    let events = proxy.clone();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            ..
+        } = event
+        {
+            let _ = events.send_event(Action::Show);
+        }
+    }));
+    let icon = tray_icon::Icon::from_rgba(ICON.into(), 32, 32)?;
+    let tray = TrayIconBuilder::new()
+        .with_tooltip("Hafen")
+        .with_icon(icon)
+        .with_menu(Box::new(menu));
+    Ok(tray.with_menu_on_left_click(false).build()?)
 }
 
 fn show(

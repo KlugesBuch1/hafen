@@ -38,12 +38,14 @@ fn main() {
     let data = env::var_os("LOCALAPPDATA")
         .map_or_else(env::temp_dir, PathBuf::from)
         .join("Hafen");
-    window::run(event_loop, page, data)
+    // passed when windows starts it after a login
+    let hidden = env::args().any(|arg| arg == "--hidden") && matches!(page, Page::App { .. });
+    window::run(event_loop, page, data, hidden)
 }
 
 /// hafen.toml sits next to hafen.exe unless another one is given.
 fn config_path() -> Result<PathBuf, String> {
-    match env::args_os().nth(1) {
+    match env::args_os().skip(1).find(|arg| arg != "--hidden") {
         Some(path) => std::path::absolute(path),
         None => env::current_exe().map(|exe| exe.with_file_name("hafen.toml")),
     }
