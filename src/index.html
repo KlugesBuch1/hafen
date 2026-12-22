@@ -118,16 +118,20 @@ async function toggleLogs(card, name) {
       text = e.message;
     }
     if (text !== pre.textContent) {
+      const atEnd = isAtEnd(pre);
       pre.textContent = "";
-      append(pre, [text.trimEnd()]);
+      append(pre, [text.trimEnd()], atEnd);
     }
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
 }
 
-function append(pre, lines) {
+function isAtEnd(pre) {
+  return pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
+}
+
+function append(pre, lines, atEnd = isAtEnd(pre)) {
   if (!lines.length) return;
-  const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
   pre.append(lines.join("\n") + "\n");
   if (atEnd) pre.scrollTop = pre.scrollHeight;
 }
