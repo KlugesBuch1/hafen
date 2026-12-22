@@ -21,6 +21,13 @@ pub struct App {
 }
 
 pub const DEFAULT_PORT: u16 = 4700;
+/// The names docker compose looks for.
+const COMPOSE_FILES: [&str; 4] = [
+    "compose.yaml",
+    "compose.yml",
+    "docker-compose.yml",
+    "docker-compose.yaml",
+];
 
 fn default_port() -> u16 {
     DEFAULT_PORT
@@ -35,6 +42,24 @@ impl Config {
             app.folder = base.join(&app.folder);
         }
         Ok(config)
+    }
+
+    /// Adds an app at the end of the file, everything else in it stays as it is.
+    pub fn add(path: &Path, app: &App) -> Result<(), String> {
+        let folder = app
+            .folder
+            .to_str()
+            .ok_or("the folder name is not valid unicode")?;
+        if !COMPOSE_FILES
+            .iter()
+            .any(|file| app.folder.join(file).is_file())
+        {
+            return Err(format!("there is no compose file in {folder}"));
+        }
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let new = append(&text, app, folder);
+        Self::parse(&new)?;
+        fs::write(path, new).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     fn parse(text: &str) -> Result<Self, String> {
@@ -74,6 +99,24 @@ impl Config {
     }
 }
 
+fn append(text: &str, app: &App, folder: &str) -> String {
+    // a json string is also a valid toml string, single quotes just keep backslashes readable
+    let folder = if folder.contains('\'') {
+        serde_json::json!(folder).to_string()
+    } else {
+        format!("'{folder}'")
+    };
+    let gap = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!(
+        "{text}{gap}\n[[apps]]\nname = \"{}\"\nfolder = {folder}\nport = {}\nhttps_port = {}\n",
+        app.name, app.port, app.https_port
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +154,25 @@ mod tests {
             app("one", 3000, 8443) + "typo = 1\n",
         ] {
             assert!(Config::parse(&bad).is_err(), "accepted:\n{bad}");
+        }
+    }
+
+    #[test]
+    fn appends_apps() {
+        for folder in [r"C:\apps\new", r"C:\it's\new"] {
+            let new = App {
+                name: "new".into(),
+                folder: folder.into(),
+                port: 3001,
+                https_port: 8444,
+            };
+            let old = format!("# mine\n{}", app("one", 3000, 8443).trim_end());
+            let text = append(&old, &new, folder);
+            assert!(text.starts_with(&old));
+            assert_eq!(
+                Config::parse(&text).unwrap().apps[1].folder,
+                Path::new(folder)
+            );
         }
     }
 }

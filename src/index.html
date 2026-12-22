@@ -101,14 +101,33 @@ section input { font-family: inherit; }
 <aside>
   <nav id="nav" aria-label="Apps"></nav>
   <span class="gap"></span>
+  <button id="open-add" hidden>Add app</button>
   <button id="open-settings" hidden>Settings</button>
   <button id="logout" hidden>Log out</button>
 </aside>
 <main>
   <div>
     <p id="error" class="error" role="alert"></p>
-    <p id="empty" class="hint" hidden>No apps yet. List them in hafen.toml.</p>
+    <p id="empty" class="hint" hidden>No apps yet. Add one with its compose folder.</p>
   </div>
+  <section id="add" hidden>
+    <h2>Add app</h2>
+    <form>
+      <label for="add-folder">Folder with the compose file</label>
+      <div class="row">
+        <input id="add-folder" name="folder" required>
+        <button type="button" id="pick-folder">Browse</button>
+      </div>
+      <label for="add-name">Name</label>
+      <input id="add-name" name="name" pattern="[A-Za-z0-9_\-]+" title="Letters, digits, - and _" required>
+      <label for="add-port">Local port</label>
+      <input id="add-port" name="port" type="number" min="1" max="65535" required>
+      <label for="add-https">HTTPS port, a different one for each app</label>
+      <input id="add-https" name="https_port" type="number" min="1" max="65535" required>
+      <button class="primary">Add</button>
+      <p class="error" role="alert"></p>
+    </form>
+  </section>
   <section id="settings" hidden>
     <h2>Settings</h2>
     <p class="https">
@@ -123,6 +142,8 @@ section input { font-family: inherit; }
         <button class="primary">Save</button>
       </div>
     </form>
+    <p class="buttons"><button id="open-config">Edit hafen.toml</button></p>
+    <p class="hint">Rename or remove apps there. Changes show up when you save.</p>
     <p class="error" role="alert"></p>
   </section>
 </main>
@@ -251,6 +272,36 @@ $("#set-password").onsubmit = (event) => {
   event.preventDefault();
   change("password", { password: $("#new-password").value });
   event.target.reset();
+};
+
+$("#open-config").onclick = () => change("config");
+
+const addForm = $("#add form");
+$("#open-add").onclick = (event) => {
+  open($("#add"), event.currentTarget);
+  $(".error", addForm).textContent = "";
+};
+
+$("#pick-folder").onclick = async () => {
+  const folder = await api("/local/folder", "POST");
+  if (!folder) return;
+  addForm.elements.folder.value = folder;
+  addForm.elements.name.value ||= folder.split(/[\\/]/).pop().replace(/[^A-Za-z0-9_-]+/g, "-");
+};
+
+addForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const app = Object.fromEntries(new FormData(addForm));
+  app.port = Number(app.port);
+  app.https_port = Number(app.https_port);
+  try {
+    await api("/local/app", "POST", app);
+    addForm.reset();
+    await refresh();
+    cards.get(app.name)?.button.click();
+  } catch (e) {
+    $(".error", addForm).textContent = e.message;
+  }
 };
 
 function createCard(name) {
@@ -449,7 +500,7 @@ async function refresh() {
     const { apps, error, local } = await api("/apps");
     for (const name of cards.keys()) if (!apps.some((app) => app.name === name)) removeCard(name);
     apps.forEach(render);
-    $("#open-settings").hidden = !local;
+    $("#open-settings").hidden = $("#open-add").hidden = !local;
     $("#logout").hidden = local;
     $("#empty").hidden = apps.length > 0 || !!error;
     $("#error").textContent = error ?? "";
