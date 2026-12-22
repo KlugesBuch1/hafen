@@ -16,7 +16,7 @@ Closing the window keeps Hafen in the tray. Quit it from there.
 cargo build --release
 ```
 
-Put `target\release\hafen.exe` in a folder of its own and start it. Add your apps with "Add app". They are saved in `hafen.toml` next to `hafen.exe`, see [hafen.example.toml](hafen.example.toml). Changes to the file show up right away, only a new `port` needs a restart of Hafen.
+Put `target\release\hafen.exe` in a folder of its own and start it. Add your apps with "Add app", "Auto" fills in free ports. They are saved in `hafen.toml` next to `hafen.exe`, see [hafen.example.toml](hafen.example.toml). Changes to the file show up right away, only a new `port` needs a restart of Hafen.
 
 | Setting | Meaning |
 | --- | --- |
@@ -24,6 +24,14 @@ Put `target\release\hafen.exe` in a folder of its own and start it. Add your app
 | `folder` | Folder with the compose file, absolute or relative to `hafen.toml` |
 | `port` | Port the app has on this PC |
 | `https_port` | Port for its HTTPS address in the tailnet, one per app |
+| `override_file` | Written by Hafen if it had to change the port, see below |
+
+## Ports
+
+Hafen keeps the port from the compose file if it is free. Otherwise it changes the port without editing files that `git pull` updates:
+
+- If the compose file reads the port from a variable, it is set in `.env`.
+- If not, or if `.env` is part of the repo, a compose file in `overrides` next to `hafen.toml` replaces the ports of that service. It needs Docker Compose 2.24.4 or newer. Ports that an update adds to the same service later have to be added there too.
 
 ## Buttons
 
@@ -34,9 +42,14 @@ Put `target\release\hafen.exe` in a folder of its own and start it. Add your app
 | Restart | `docker compose up -d --force-recreate` |
 | Update | `git pull --ff-only`, `docker compose build --pull`, `docker compose up -d` |
 | HTTPS | `tailscale serve --bg --yes --https=<https_port> http://127.0.0.1:<port>`, or `off` |
+| Remove | Turns HTTPS off, `docker compose down`, then takes the app out of `hafen.toml` |
 | Credentials | Edits `.env`, then `docker compose up -d` |
 
 Update stops at the first step that fails. Local changes are never discarded. Apps outside a git repo get `docker compose pull --ignore-buildable` instead of `git pull`.
+
+Remove keeps the folder, `.env` and all volumes. If a step fails, the app stays in the list.
+
+RAM and CPU come from `docker stats`. 100 % CPU is one core. The total covers all running containers, also those Hafen does not manage.
 
 Before `.env` is changed, the old one is copied to `backups` next to `hafen.toml`. The copies hold your secrets and are not cleaned up.
 
@@ -50,6 +63,6 @@ Hafen only listens on `127.0.0.1`. Set a password in the settings, then share it
 tailscale serve --bg --https=443 http://127.0.0.1:4700
 ```
 
-Other devices can do everything except adding apps and changing settings.
+Other devices can do everything except adding or removing apps and changing settings.
 
 Browsers send cookies to every port of a machine, so apps served on this PC also receive the session cookie of Hafen. Only run apps you trust.
