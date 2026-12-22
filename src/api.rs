@@ -22,6 +22,7 @@ use crate::{
     config::{App, Config},
     envfile,
     jobs::{Job, Step, step},
+    service,
     stats::{Stats, stats},
     status::{Status, status},
     tailscale::{self, Https, Serve},
@@ -100,6 +101,7 @@ struct AppInfo {
     port: u16,
     status: Option<Status>,
     containers: Vec<String>,
+    windows_service: bool,
     local_only: bool,
     error: Option<String>,
     https: Https,
@@ -128,6 +130,18 @@ fn find(apps: &Apps, name: &str) -> Result<Arc<Entry>, Error> {
         .into_iter()
         .find(|entry| entry.app.name == name);
     entry.ok_or((StatusCode::NOT_FOUND, "no such app".into()))
+}
+
+/// For what only works with a compose folder.
+fn find_compose(apps: &Apps, name: &str) -> Result<Arc<Entry>, Error> {
+    let entry = find(apps, name)?;
+    if entry.app.windows_service.is_some() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("{name} is a Windows service, this needs a compose app"),
+        ));
+    }
+    Ok(entry)
 }
 
 /// Address of this PC in the home network. Connecting a udp socket only picks the route, nothing is sent.
@@ -172,6 +186,7 @@ async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
     AppInfo {
         name: entry.app.name.clone(),
         port: entry.app.port,
+        windows_service: entry.app.windows_service.is_some(),
         local_only: state.as_ref().is_some_and(|state| state.local_only),
         status: state.as_ref().map(|state| state.status),
         containers: state.map(|state| state.containers).unwrap_or_default(),
@@ -226,6 +241,7 @@ async fn funnel(State(apps): State<Apps>, Path(name): Path<String>) -> Result<St
 }
 
 /// Stops an app and takes it off the list. Its folder, .env and volumes are never touched.
+/// A Windows service keeps running, Hafen did not install it.
 async fn remove(State(apps): State<Apps>, Path(name): Path<String>) -> Result<StatusCode, Error> {
     let entry = find(&apps, &name)?;
     begin(&entry, "remove")?;
@@ -239,7 +255,10 @@ async fn remove(State(apps): State<Apps>, Path(name): Path<String>) -> Result<St
 async fn remove_app(entry: &Entry, config: &std::path::Path) -> Result<(), String> {
     let app = &entry.app;
     let https = tailscale::https(&tailscale::serve().await?, app);
-    let mut steps = vec![compose(app, &["down"])];
+    let mut steps = Vec::new();
+    if app.windows_service.is_none() {
+        steps.push(compose(app, &["down"]));
+    }
     // nothing to turn off if the port is not served or belongs to something else
     if https.url.is_some() {
         steps.insert(0, tailscale::off(app));
@@ -274,6 +293,13 @@ async fn check_https_port(app: &App) -> Result<(), Error> {
 }
 
 fn steps(app: &App, action: &str) -> Option<Vec<Step>> {
+    if let Some(name) = &app.windows_service {
+        match action {
+            "start" | "stop" | "restart" => return Some(vec![service::step(action, name)]),
+            "update" => return None,
+            _ => {}
+        }
+    }
     Some(match action {
         "start" => vec![compose(app, &["up", "-d"])],
         "stop" => vec![compose(app, &["stop"])],
@@ -335,7 +361,7 @@ async fn output(
 }
 
 async fn logs(State(apps): State<Apps>, Path(name): Path<String>) -> Result<Json<String>, Error> {
-    let app = &find(&apps, &name)?.app;
+    let app = &find_compose(&apps, &name)?.app;
     let logs = compose::output(app, &["logs", "--no-color", "--tail", "300"]).await;
     logs.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY, e))
 }
@@ -350,7 +376,7 @@ async fn read_env(
     State(apps): State<Apps>,
     Path(name): Path<String>,
 ) -> Result<Json<Vec<EnvVar>>, Error> {
-    let entry = find(&apps, &name)?;
+    let entry = find_compose(&apps, &name)?;
     let vars =
         envfile::read(&entry.app.folder).and_then(|text| envfile::parse(&text.unwrap_or_default()));
     let vars = vars.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
@@ -369,7 +395,7 @@ async fn save_env(
     Path(name): Path<String>,
     Json(changes): Json<BTreeMap<String, String>>,
 ) -> Result<StatusCode, Error> {
-    let entry = find(&apps, &name)?;
+    let entry = find_compose(&apps, &name)?;
     begin(&entry, "credentials")?;
     if let Err(e) = envfile::save(&entry.app.folder, &entry.backups, &changes) {
         entry.job.finish(Err(e.clone()));
@@ -388,6 +414,7 @@ mod tests {
         let app = App {
             name: "x".into(),
             folder: folder.into(),
+            windows_service: None,
             port: 1,
             https_port: 1,
             override_file: None,
@@ -428,6 +455,23 @@ mod tests {
         let (entries, error) = registry.entries();
         assert!(error.is_none() && entries[0].job.state().running);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn service_steps() {
+        let app = App {
+            name: "x".into(),
+            folder: ".".into(),
+            windows_service: Some("JellyfinServer".into()),
+            port: 8096,
+            https_port: 8443,
+            override_file: None,
+        };
+        for action in ["start", "stop", "restart"] {
+            assert_eq!(steps(&app, action).unwrap()[0][0], "powershell");
+        }
+        assert_eq!(steps(&app, "https-on").unwrap()[0][0], "tailscale");
+        assert!(steps(&app, "update").is_none());
     }
 
     #[test]

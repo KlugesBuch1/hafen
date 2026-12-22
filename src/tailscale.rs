@@ -148,6 +148,7 @@ mod tests {
         let app = App {
             name: "x".into(),
             folder: ".".into(),
+            windows_service: None,
             port,
             https_port,
             override_file: None,
@@ -198,6 +199,7 @@ mod tests {
         let app = |https_port| App {
             name: "x".into(),
             folder: ".".into(),
+            windows_service: None,
             port: 3000,
             https_port,
             override_file: None,

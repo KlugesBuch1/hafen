@@ -20,6 +20,7 @@ use crate::{
     config::{App, Config},
     ports::{self, Used, first_free},
     published::{Change, Ports, Published, set_port, undo},
+    status::status,
     tailscale,
 };
 
@@ -83,7 +84,10 @@ async fn pick_folder() -> Json<Option<PathBuf>> {
 
 #[derive(Deserialize)]
 struct Choice {
+    #[serde(default)]
     folder: PathBuf,
+    /// Instead of the folder.
+    windows_service: Option<String>,
     /// Which published port belongs to the web page, only needed if there are several.
     service: Option<String>,
     target: Option<u16>,
@@ -126,9 +130,11 @@ impl Candidate {
             return Err(format!("there is no compose file in {}", folder.display()));
         }
         let same = |app: &&App| {
-            app.folder
-                .canonicalize()
-                .is_ok_and(|other| folder.canonicalize().ok() == Some(other))
+            app.windows_service.is_none()
+                && app
+                    .folder
+                    .canonicalize()
+                    .is_ok_and(|other| folder.canonicalize().ok() == Some(other))
         };
         if let Some(app) = config.apps.iter().find(same) {
             return Err(format!("this folder is already in Hafen as {}", app.name));
@@ -136,12 +142,13 @@ impl Candidate {
         let app = App {
             name: String::new(),
             folder,
+            windows_service: None,
             port: 0,
             https_port: 0,
             override_file: None,
         };
         let ports = Ports::read(&app).await?;
-        let mut used = Used::collect(config, &ports.project).await?;
+        let mut used = Used::collect(config, Some(&ports.project)).await?;
         let published = ports.list();
         let is_chosen = |p: &&Published| {
             Some(&p.service) == choice.service.as_ref() && Some(p.target) == choice.target
@@ -176,6 +183,17 @@ async fn suggest_ports(
     Json(choice): Json<Choice>,
 ) -> Result<Json<Suggestion>, Error> {
     let config = Config::load(&local.config).map_err(unprocessable)?;
+    if choice.windows_service.is_some() {
+        let used = Used::collect(&config, None).await.map_err(unprocessable)?;
+        let https_port =
+            first_free(ports::FIRST_HTTPS, |port| used.https(port)).map_err(unprocessable)?;
+        return Ok(Json(Suggestion {
+            published: Vec::new(),
+            port: None,
+            https_port,
+            note: Some("Enter the port the service listens on, Hafen can't change it.".into()),
+        }));
+    }
     let Candidate {
         published,
         chosen,
@@ -241,9 +259,44 @@ async fn add_app(
         .map_err(unprocessable)
 }
 
+/// Adds a Windows service. It holds its port already, so that one is not checked.
+async fn add_service(path: &Path, config: &Config, new: NewApp) -> Result<String, String> {
+    let app = App {
+        name: new.name,
+        folder: PathBuf::new(),
+        windows_service: new.choice.windows_service,
+        port: new.port,
+        https_port: new.https_port,
+        override_file: None,
+    };
+    // catches bad names before one is used in a command
+    Config::with(path, &app)?;
+    status(&app).await?;
+    check_https(&app, &Used::collect(config, None).await?).await?;
+    Config::add(path, &app)?;
+    Ok(String::new())
+}
+
+/// The https port has to be free, or serve this very app already.
+async fn check_https(app: &App, used: &Used) -> Result<(), String> {
+    if let Some(who) = used
+        .https(app.https_port)
+        .or_else(|| (app.port == app.https_port).then_some("the local port"))
+        && tailscale::https(&tailscale::serve().await?, app)
+            .url
+            .is_none()
+    {
+        return Err(format!("https port {} is used by {who}", app.https_port));
+    }
+    Ok(())
+}
+
 /// Adds the app and returns how its port was set.
 async fn add(path: &Path, new: NewApp) -> Result<String, String> {
     let config = Config::load(path)?;
+    if new.choice.windows_service.is_some() {
+        return add_service(path, &config, new).await;
+    }
     let Candidate {
         mut app,
         ports,
@@ -259,15 +312,7 @@ async fn add(path: &Path, new: NewApp) -> Result<String, String> {
     if let Some(who) = used.local(app.port) {
         return Err(format!("port {} is used by {who}", app.port));
     }
-    if let Some(who) = used
-        .https(app.https_port)
-        .or_else(|| (app.port == app.https_port).then_some("the local port"))
-        && tailscale::https(&tailscale::serve().await?, &app)
-            .url
-            .is_none()
-    {
-        return Err(format!("https port {} is used by {who}", app.https_port));
-    }
+    check_https(&app, &used).await?;
     let Some(chosen) = chosen else {
         if !published.is_empty() {
             return Err(

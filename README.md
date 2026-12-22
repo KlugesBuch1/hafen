@@ -22,6 +22,7 @@ Put `target\release\hafen.exe` in a folder of its own and start it. Add your app
 | --- | --- |
 | `name` | Letters, digits, `-` and `_` |
 | `folder` | Folder with the compose file, absolute or relative to `hafen.toml` |
+| `windows_service` | Name of a Windows service, instead of `folder`, see below |
 | `port` | Port the app has on this PC |
 | `https_port` | Port for its HTTPS address in the tailnet, one per app |
 | `override_file` | Written by Hafen if it had to change the port, see below |
@@ -53,6 +54,14 @@ Remove keeps the folder, `.env` and all volumes. If a step fails, the app stays 
 RAM and CPU come from `docker stats`. 100 % CPU is one core. The total covers all running containers, also those Hafen does not manage.
 
 Before `.env` is changed, the old one is copied to `backups` next to `hafen.toml`. The copies hold your secrets and are not cleaned up.
+
+## Windows services
+
+Apps that run as a Windows service, like Jellyfin from its installer, can be added too. Choose "Windows service" in "Add app" and enter the service name (`JellyfinServer`) and the port it listens on (8096). Hafen can't change that port.
+
+HTTPS and Public work as for every other app. Start, Stop and Restart run `Start-Service`, `Stop-Service` and `Restart-Service`, for which Windows usually wants Hafen to run as administrator. Update, Logs, Credentials and the RAM display are only for compose apps. Remove leaves the service running.
+
+Jellyfin needs `127.0.0.1` under "Known proxies" in its network settings. Otherwise it takes visitors from the internet for devices in your home network.
 
 ## Public apps
 

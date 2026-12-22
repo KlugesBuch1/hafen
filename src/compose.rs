@@ -87,6 +87,7 @@ mod tests {
         let mut app = App {
             name: "x".into(),
             folder: folder.clone(),
+            windows_service: None,
             port: 1,
             https_port: 1,
             override_file: None,

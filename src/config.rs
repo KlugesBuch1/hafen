@@ -7,6 +7,8 @@ use std::{
 use serde::Deserialize;
 use toml::Spanned;
 
+use crate::service;
+
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -20,7 +22,11 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct App {
     pub name: String,
+    /// Folder with the compose file. Empty in the file for a Windows service.
+    #[serde(default)]
     pub folder: PathBuf,
+    /// Name of a Windows service, for apps that don't run in Docker.
+    pub windows_service: Option<String>,
     pub port: u16,
     pub https_port: u16,
     /// Compose file that Hafen adds on top, it changes the port without touching the app's own files.
@@ -86,6 +92,16 @@ impl Config {
             }
             if !names.insert(name.to_lowercase()) {
                 return Err(format!("app {name} is listed twice"));
+            }
+            if app.folder.as_os_str().is_empty() == app.windows_service.is_none() {
+                return Err(format!("{name}: needs either folder or windows_service"));
+            }
+            if let Some(service) = &app.windows_service
+                && !service::valid_name(service)
+            {
+                return Err(format!(
+                    "{name}: {service:?} is not a valid windows_service"
+                ));
             }
             if app.port == 0 || app.https_port == 0 {
                 return Err(format!("{name}: ports can't be 0"));
@@ -171,10 +187,12 @@ fn cut(text: &str, name: &str) -> Result<String, String> {
 
 fn append(text: &str, app: &App, folder: &str) -> String {
     // a json string is also a valid toml string, single quotes just keep backslashes readable
-    let folder = if folder.contains('\'') {
-        serde_json::json!(folder).to_string()
+    let source = if let Some(service) = &app.windows_service {
+        format!("windows_service = '{service}'")
+    } else if folder.contains('\'') {
+        format!("folder = {}", serde_json::json!(folder))
     } else {
-        format!("'{folder}'")
+        format!("folder = '{folder}'")
     };
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let gap = if text.is_empty() || text.ends_with('\n') {
@@ -187,7 +205,7 @@ fn append(text: &str, app: &App, folder: &str) -> String {
         .as_ref()
         .map(|file| format!("override_file = '{}'\n", file.display()));
     let block = format!(
-        "{gap}\n[[apps]]\nname = \"{}\"\nfolder = {folder}\nport = {}\nhttps_port = {}\n{}",
+        "{gap}\n[[apps]]\nname = \"{}\"\n{source}\nport = {}\nhttps_port = {}\n{}",
         app.name,
         app.port,
         app.https_port,
@@ -231,6 +249,9 @@ mod tests {
             app("one", 3000, 8443) + &app("two", 3000, 8444),
             app("one", 3000, 8443) + &app("two", 3001, 8443),
             app("one", 3000, 8443) + "typo = 1\n",
+            app("one", 3000, 8443) + "windows_service = 'both'\n",
+            app("one", 3000, 8443).replace("folder = 'C:\\apps\\one'\n", ""),
+            app("one", 3000, 8443).replace("folder = 'C:\\apps\\one'", "windows_service = \"x'\""),
         ] {
             assert!(Config::parse(&bad).is_err(), "accepted:\n{bad}");
         }
@@ -242,6 +263,7 @@ mod tests {
             let new = App {
                 name: "new".into(),
                 folder: folder.into(),
+                windows_service: None,
                 port: 3001,
                 https_port: 8444,
                 override_file: Some("overrides/new.yaml".into()),
@@ -258,6 +280,22 @@ mod tests {
                 new.override_file
             );
         }
+    }
+
+    #[test]
+    fn adds_and_removes_a_service() {
+        let new = App {
+            name: "jellyfin".into(),
+            folder: PathBuf::new(),
+            windows_service: Some("JellyfinServer".into()),
+            port: 8096,
+            https_port: 8444,
+            override_file: None,
+        };
+        let old = app("one", 3000, 8443);
+        let text = append(&old, &new, "");
+        assert_eq!(Config::parse(&text).unwrap().apps[1], new);
+        assert_eq!(cut(&text, "jellyfin").unwrap(), old);
     }
 
     const FILE: &str = "# my apps\nport = 4700 # hafen\n\n# the first one\n[[apps]] # one\nname = \"one\"\n# not needed later\n\
@@ -310,6 +348,7 @@ mod tests {
         let new = |name: &str, port| App {
             name: name.into(),
             folder: "C:\\x".into(),
+            windows_service: None,
             port,
             https_port: port,
             override_file: None,

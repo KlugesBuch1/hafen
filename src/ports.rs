@@ -21,7 +21,8 @@ pub struct Used {
 
 impl Used {
     /// `project` is the compose project of the app that gets a port, its own containers don't count.
-    pub async fn collect(config: &Config, project: &str) -> Result<Self, String> {
+    /// A Windows service has none and does not need Docker to run.
+    pub async fn collect(config: &Config, project: Option<&str>) -> Result<Self, String> {
         let (containers, serve, listening) =
             tokio::join!(containers(), tailscale::serve(), listening());
         let mut used = Self {
@@ -32,7 +33,10 @@ impl Used {
         for port in serve?.ports() {
             used.add(port, "tailscale serve");
         }
-        used.add_containers(&containers?, project)?;
+        match project {
+            Some(project) => used.add_containers(&containers?, project)?,
+            None => used.add_containers(&containers.unwrap_or_default(), "")?,
+        }
         for port in listening? {
             if !used.own.contains(&port) {
                 used.add(port, "another program");

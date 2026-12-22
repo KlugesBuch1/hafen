@@ -14,3 +14,10 @@ name = "notes"
 folder = '..\notes'
 port = 3001
 https_port = 8444
+
+# a windows service instead of a compose folder. port is the one it listens on
+[[apps]]
+name = "jellyfin"
+windows_service = "JellyfinServer"
+port = 8096
+https_port = 10000

@@ -129,11 +129,18 @@ section input, select { font-family: inherit; }
 <main>
   <div>
     <p id="error" class="error" role="alert"></p>
-    <p id="empty" class="hint" hidden>No apps yet. Add one with its compose folder.</p>
+    <p id="empty" class="hint" hidden>No apps yet. Add the first one with "Add app".</p>
   </div>
   <section id="add" hidden>
     <h2>Add app</h2>
     <form>
+      <label for="add-kind">Runs as</label>
+      <select id="add-kind">
+        <option value="compose">Docker Compose</option>
+        <option value="service">Windows service</option>
+      </select>
+      <label for="add-service" hidden>Service name, as in the properties in services.msc</label>
+      <input id="add-service" name="windows_service" placeholder="JellyfinServer" required disabled hidden>
       <label for="add-folder">Folder with the compose file</label>
       <div class="row">
         <input id="add-folder" name="folder" required>
@@ -187,8 +194,9 @@ section input, select { font-family: inherit; }
 </dialog>
 <dialog id="remove" aria-labelledby="remove-title">
   <h2 id="remove-title"></h2>
-  <p>This turns off its HTTPS address, stops and removes its containers with <code>docker compose down</code> and takes it off the list.</p>
-  <p>Your data is kept: the folder, the .env file and all volumes stay where they are.</p>
+  <p class="for-service">This turns off its HTTPS address and takes it off the list. The Windows service itself keeps running.</p>
+  <p class="for-compose">This turns off its HTTPS address, stops and removes its containers with <code>docker compose down</code> and takes it off the list.</p>
+  <p class="for-compose">Your data is kept: the folder, the .env file and all volumes stay where they are.</p>
   <form method="dialog" class="buttons">
     <button value="">Cancel</button>
     <button value="remove" class="danger"></button>
@@ -345,6 +353,21 @@ $("#pick-folder").onclick = async () => {
 };
 
 const published = $("#add-published");
+const kind = $("#add-kind");
+const isService = () => kind.value === "service";
+
+function showKind() {
+  const { folder, windows_service } = addForm.elements;
+  for (const [input, show] of [[folder, !isService()], [windows_service, isService()]]) {
+    // a disabled field is not required
+    input.disabled = !show;
+    input.hidden = $(`label[for=${input.id}]`).hidden = !show;
+  }
+  $("#pick-folder").parentElement.hidden = isService();
+  showChoice([]);
+}
+kind.onchange = showKind;
+
 addForm.elements.folder.oninput = () => showChoice([]);
 
 // only asked if the compose file publishes more than one port
@@ -357,6 +380,7 @@ function showChoice(ports) {
 }
 
 function choice() {
+  if (isService()) return { windows_service: addForm.elements.windows_service.value.trim() };
   const [service, target] = published.value ? JSON.parse(published.value) : [];
   return { folder: addForm.elements.folder.value, service, target };
 }
@@ -371,7 +395,8 @@ async function suggestPorts() {
     showChoice(suggestion.published);
     published.value = old;
     if (published.selectedIndex < 0) published.value = "";
-    addForm.elements.port.value = suggestion.port ?? "";
+    // the port of a service is typed in, so it has to stay
+    if (!isService()) addForm.elements.port.value = suggestion.port ?? "";
     addForm.elements.https_port.value = suggestion.https_port;
     $("#add-note").textContent = suggestion.note ?? "";
   } catch (e) {
@@ -393,7 +418,7 @@ addForm.onsubmit = async (event) => {
   try {
     const note = await api("/local/app", "POST", app);
     addForm.reset();
-    showChoice([]);
+    showKind();
     await refresh();
     const card = cards.get(app.name);
     card?.button.click();
@@ -413,6 +438,9 @@ function createCard(name) {
   }
   $(".remove", view).onclick = () => {
     $("#remove .danger").textContent = `Remove ${name}`;
+    const { service } = cards.get(name);
+    for (const text of $$("#remove .for-service")) text.hidden = !service;
+    for (const text of $$("#remove .for-compose")) text.hidden = service;
     confirmFirst("#remove", `Remove ${name}?`, () => run(view, name, "remove", "/local"));
   };
   $(".funnel", view).setAttribute("aria-label", `${name} on the internet`);
@@ -476,6 +504,8 @@ function render(app, isLocal, ips) {
   const card = cards.get(app.name) ?? createCard(app.name);
   const { view, button } = card;
   card.containers = app.containers;
+  card.service = app.windows_service;
+  for (const part of $$("[data-action=update], [data-tab=logs], [data-tab=env]", view)) part.hidden = card.service;
   $(".dot", button).className = "dot " + (app.status ?? "");
   button.title = app.status ?? "unknown";
   $(".status", view).textContent = (app.status ?? "unknown") + (app.running ? `, ${app.action} in progress` : "");

@@ -11,6 +11,7 @@ mod jobs;
 mod local;
 mod ports;
 mod published;
+mod service;
 mod stats;
 mod status;
 mod tailscale;

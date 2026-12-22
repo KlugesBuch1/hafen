@@ -29,6 +29,12 @@ pub async fn capture(folder: &Path, program: &str, args: &[&str]) -> Result<Stri
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    let error = String::from_utf8_lossy(&output.stderr);
+    // sc complains on stdout
+    let error = if output.stderr.is_empty() {
+        &output.stdout
+    } else {
+        &output.stderr
+    };
+    let error = String::from_utf8_lossy(error);
     Err(format!("{program}: {}", error.trim()))
 }

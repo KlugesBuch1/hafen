@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{compose, config::App};
+use crate::{compose, config::App, service};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,6 +40,9 @@ pub struct State {
 }
 
 pub async fn status(app: &App) -> Result<State, String> {
+    if let Some(name) = &app.windows_service {
+        return service::status(name).await;
+    }
     let output = compose::output(app, &["ps", "--all", "--format", "json"]).await?;
     parse(&output, app.port).map_err(|e| format!("unexpected docker compose output: {e}"))
 }
