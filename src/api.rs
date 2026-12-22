@@ -115,6 +115,7 @@ pub fn router(apps: Apps) -> Router {
         .route("/api/apps/{name}/output", get(output))
         .route("/api/apps/{name}/logs", get(logs))
         .route("/api/apps/{name}/env", get(read_env).post(save_env))
+        .route("/api/local/apps/{name}/funnel", post(funnel))
         .route("/api/local/apps/{name}/remove", post(remove))
         .route("/api/apps/{name}/{action}", post(run_action))
         .with_state(apps)
@@ -163,8 +164,8 @@ async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
     let https = match &*serve {
         Ok(serve) => tailscale::https(serve, &entry.app),
         Err(error) => Https {
-            url: None,
             error: Some(error.clone()),
+            ..Https::default()
         },
     };
     let job = entry.job.state();
@@ -213,6 +214,17 @@ async fn list(
     })
 }
 
+/// Opens an app to the internet. Not one of the normal actions, only the window on this PC may do it.
+async fn funnel(State(apps): State<Apps>, Path(name): Path<String>) -> Result<StatusCode, Error> {
+    let entry = find(&apps, &name)?;
+    tailscale::check_funnel_port(&entry.app).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    check_https_port(&entry.app).await?;
+    begin(&entry, "funnel")?;
+    let steps = vec![tailscale::on(&entry.app, true)];
+    tokio::spawn(async move { entry.job.run(entry.app.folder.clone(), steps).await });
+    Ok(StatusCode::ACCEPTED)
+}
+
 /// Stops an app and takes it off the list. Its folder, .env and volumes are never touched.
 async fn remove(State(apps): State<Apps>, Path(name): Path<String>) -> Result<StatusCode, Error> {
     let entry = find(&apps, &name)?;
@@ -255,6 +267,7 @@ async fn check_https_port(app: &App) -> Result<(), Error> {
         Https {
             url: None,
             error: Some(error),
+            ..
         } => Err((StatusCode::CONFLICT, error)),
         _ => Ok(()),
     }
@@ -274,17 +287,7 @@ fn steps(app: &App, action: &str) -> Option<Vec<Step>> {
             compose(app, &["build", "--pull"]),
             compose(app, &["up", "-d"]),
         ],
-        "https-on" => {
-            let port = format!("--https={}", app.https_port);
-            vec![step(&[
-                "tailscale",
-                "serve",
-                "--bg",
-                "--yes",
-                &port,
-                &tailscale::target(app),
-            ])]
-        }
+        "https-on" => vec![tailscale::on(app, false)],
         "https-off" => vec![tailscale::off(app)],
         _ => return None,
     })
