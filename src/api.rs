@@ -8,7 +8,7 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post},
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::{
+    auth::IsLocal,
     command::capture,
     config::{App, Config},
     envfile,
@@ -162,9 +163,13 @@ async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
 struct AppList {
     apps: Vec<AppInfo>,
     error: Option<String>,
+    local: bool,
 }
 
-async fn list(State(apps): State<Apps>) -> Json<AppList> {
+async fn list(
+    State(apps): State<Apps>,
+    Extension(IsLocal(local)): Extension<IsLocal>,
+) -> Json<AppList> {
     let (entries, error) = apps.entries();
     let serve = Arc::new(tailscale::serve().await);
     let infos = entries
@@ -172,7 +177,11 @@ async fn list(State(apps): State<Apps>) -> Json<AppList> {
         .map(|entry| info(entry.clone(), serve.clone()));
     let mut infos = infos.collect::<JoinSet<_>>().join_all().await;
     infos.sort_by_key(|info| entries.iter().position(|entry| entry.app.name == info.name));
-    Json(AppList { apps: infos, error })
+    Json(AppList {
+        apps: infos,
+        error,
+        local,
+    })
 }
 
 fn in_git_repo(folder: &std::path::Path) -> bool {

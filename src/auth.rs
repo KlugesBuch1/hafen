@@ -191,18 +191,24 @@ pub async fn logout(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> impl I
     set_cookie(&headers, "", 0)
 }
 
-pub async fn guard(State(auth): State<Arc<Auth>>, request: Request, next: Next) -> Response {
-    let (method, path) = (request.method(), request.uri().path());
+/// Whether a request comes from the window on this PC.
+#[derive(Clone, Copy)]
+pub struct IsLocal(pub bool);
+
+pub async fn guard(State(auth): State<Arc<Auth>>, mut request: Request, next: Next) -> Response {
+    let (method, path) = (request.method(), request.uri().path().to_string());
     if method != Method::GET && method != Method::HEAD && !is_same_origin(request.headers()) {
         return (StatusCode::FORBIDDEN, "request from another origin").into_response();
     }
-    if !["/", "/api/login", "/api/show"].contains(&path) {
+    if !["/", "/api/login", "/api/show"].contains(&path.as_str()) {
         match auth.session(request.headers()) {
             None => return (StatusCode::UNAUTHORIZED, "not logged in").into_response(),
             Some(false) if path.starts_with("/api/local/") => {
                 return (StatusCode::FORBIDDEN, "only possible on the PC itself").into_response();
             }
-            Some(_) => {}
+            Some(local) => {
+                request.extensions_mut().insert(IsLocal(local));
+            }
         }
     }
     let mut response = next.run(request).await;

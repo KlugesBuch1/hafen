@@ -2,10 +2,12 @@
 
 mod api;
 mod auth;
+mod autostart;
 mod command;
 mod config;
 mod envfile;
 mod jobs;
+mod local;
 mod status;
 mod tailscale;
 mod window;
@@ -104,6 +106,10 @@ async fn serve(path: &Path, port: u16, auth: Arc<Auth>, proxy: Proxy) -> Result<
         .route("/api/logout", post(auth::logout))
         .route("/api/local/password", post(auth::set_password))
         .with_state(auth.clone())
+        .merge(local::router(local::Local {
+            config: path.into(),
+            auth: auth.clone(),
+        }))
         .merge(api::router(Arc::new(api::Registry::new(path.into()))))
         .layer(middleware::from_fn_with_state(auth, auth::guard));
     let listener = TcpListener::bind(("127.0.0.1", port))
