@@ -14,6 +14,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use auth::Auth;
@@ -25,14 +26,21 @@ use axum::{
     routing::{get, post},
 };
 use config::Config;
-use tokio::{net::TcpListener, runtime::Runtime};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    runtime::Runtime,
+    time::timeout,
+};
 use window::{Action, Page, Proxy};
 
 fn main() {
     let runtime = Runtime::new().expect("can't start tokio");
     let event_loop = window::event_loop();
     let page = match runtime.block_on(start(event_loop.create_proxy())) {
-        Ok(page) => page,
+        Ok(Some(page)) => page,
+        // already running, its window is open now
+        Ok(None) => return,
         Err(error) => Page::Error(error),
     };
     let data = env::var_os("LOCALAPPDATA")
@@ -52,17 +60,36 @@ fn config_path() -> Result<PathBuf, String> {
     .map_err(|e| e.to_string())
 }
 
-async fn start(proxy: Proxy) -> Result<Page, String> {
+async fn start(proxy: Proxy) -> Result<Option<Page>, String> {
     let path = config_path()?;
     if !path.exists() {
         fs::write(&path, "port = 4700\n").map_err(|e| format!("{}: {e}", path.display()))?;
     }
     // a broken file is shown in the app, only the port can't be known then
     let port = Config::load(&path).map_or(config::DEFAULT_PORT, |config| config.port);
+    if show_running(port).await.is_ok_and(|shown| shown) {
+        return Ok(None);
+    }
     let auth = Arc::new(Auth::load(path.with_file_name("hafen.password"))?);
     let session = auth.create_session(true);
     serve(&path, port, auth, proxy).await?;
-    Ok(Page::App { port, session })
+    Ok(Some(Page::App { port, session }))
+}
+
+/// Asks a hafen that already runs to open its window.
+async fn show_running(port: u16) -> std::io::Result<bool> {
+    let ask = async {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
+        let host = format!("127.0.0.1:{port}");
+        let request = format!(
+            "POST /api/show HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await?;
+        let mut response = [0; 12];
+        stream.read_exact(&mut response).await?;
+        Ok(response == *b"HTTP/1.1 204")
+    };
+    timeout(Duration::from_secs(2), ask).await?
 }
 
 async fn serve(path: &Path, port: u16, auth: Arc<Auth>, proxy: Proxy) -> Result<(), String> {
