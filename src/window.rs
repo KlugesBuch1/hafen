@@ -4,9 +4,11 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
-    window::{Window, WindowBuilder},
+    window::{Icon, Window, WindowBuilder},
 };
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, cookie::Cookie};
+
+const ICON: &[u8] = include_bytes!("../assets/icon.rgba");
 
 pub enum Action {
     Show,
@@ -69,6 +71,7 @@ fn create(
 ) -> Result<(WebView, Window), Box<dyn std::error::Error>> {
     let window = WindowBuilder::new()
         .with_title("Hafen")
+        .with_window_icon(Some(Icon::from_rgba(ICON.into(), 32, 32)?))
         .with_inner_size(LogicalSize::new(1000, 680))
         .with_min_inner_size(LogicalSize::new(420, 400))
         .build(target)?;
