@@ -69,6 +69,8 @@ dialog .buttons { justify-content: end; }
 [role=switch] { min-height: 0; width: 2.5rem; height: 1.375rem; padding: 2px; border-radius: 1rem; border-color: var(--dim); }
 [role=switch]::before { content: ""; display: block; width: 1rem; height: 1rem; border-radius: 50%; background: var(--dim); }
 [role=switch][aria-checked=true] { background: var(--green); border-color: var(--green); }
+.funnel[aria-checked=true] { background: var(--red); border-color: var(--red); }
+.public { color: var(--red); }
 [role=switch][aria-checked=true]::before { margin-left: auto; background: var(--bg); }
 
 .tabs { gap: 1.25rem; margin-top: 1.25rem; border-bottom: 1px solid var(--line); }
@@ -174,6 +176,15 @@ section input, select { font-family: inherit; }
     <p class="error" role="alert"></p>
   </section>
 </main>
+<dialog id="funnel" aria-labelledby="funnel-title">
+  <h2 id="funnel-title"></h2>
+  <p>Anyone on the internet can then open this app, without Tailscale. New addresses are found and tried by bots quickly.</p>
+  <p>Only do this if the app has its own login with a strong password.</p>
+  <form method="dialog" class="buttons">
+    <button value="">Cancel</button>
+    <button value="funnel" class="danger">Make public</button>
+  </form>
+</dialog>
 <dialog id="remove" aria-labelledby="remove-title">
   <h2 id="remove-title"></h2>
   <p>This turns off its HTTPS address, stops and removes its containers with <code>docker compose down</code> and takes it off the list.</p>
@@ -204,6 +215,10 @@ section input, select { font-family: inherit; }
       <span>HTTPS</span>
       <a target="_blank" rel="noopener"></a>
       <span class="error https-error"></span>
+    </div>
+    <div class="https">
+      <button role="switch" class="funnel" aria-checked="false" data-action="funnel"></button>
+      <span class="funnel-text">Public</span>
     </div>
     <p class="addresses"></p>
     <div class="buttons">
@@ -396,7 +411,16 @@ function createCard(name) {
   for (const button of $$("[data-action]", view)) {
     button.onclick = () => run(view, name, button.dataset.action);
   }
-  $(".remove", view).onclick = () => confirmRemove(view, name);
+  $(".remove", view).onclick = () => {
+    $("#remove .danger").textContent = `Remove ${name}`;
+    confirmFirst("#remove", `Remove ${name}?`, () => run(view, name, "remove", "/local"));
+  };
+  $(".funnel", view).setAttribute("aria-label", `${name} on the internet`);
+  $(".funnel", view).onclick = ({ target }) => {
+    // sharing with the tailnet alone takes the funnel back
+    if (target.ariaChecked === "true") return run(view, name, "https-on");
+    confirmFirst("#funnel", `Make ${name} public?`, () => run(view, name, "funnel", "/local"));
+  };
   for (const tab of $$("[data-tab]", view)) tab.onclick = () => openTab(view, name, tab.dataset.tab);
   $(".env", view).onsubmit = (event) => saveEnv(event, view, name);
   $(".env", view).onclick = ({ target }) => {
@@ -460,13 +484,19 @@ function render(app, isLocal, ips) {
   local.hidden = location.hostname !== "127.0.0.1" && location.hostname !== "localhost";
   local.href = "http://" + (local.textContent = "127.0.0.1:" + app.port);
   $(".state-error", view).textContent = app.error ?? "";
-  const { url, error } = app.https;
+  const { url, error, public: isPublic } = app.https;
   const toggle = $("[role=switch]", view);
   toggle.setAttribute("aria-checked", !!url);
   toggle.dataset.action = url ? "https-off" : "https-on";
   const link = $(".https a", view);
   link.textContent = url ?? "";
   link.href = url ?? "";
+  $(".funnel", view).setAttribute("aria-checked", isPublic);
+  // other devices can close it but not open it
+  $(".funnel", view).parentElement.hidden = !isLocal && !isPublic;
+  const funnelText = $(".funnel-text", view);
+  funnelText.textContent = isPublic ? "Public, anyone on the internet can open this app" : "Public";
+  funnelText.classList.toggle("public", isPublic);
   $(".https-error", view).textContent = error ?? "";
   showAddresses(view, app, ips);
   $(".action-error", view).textContent = app.action_error ?? "";
@@ -474,12 +504,11 @@ function render(app, isLocal, ips) {
   if (app.running) follow(view, app.name);
 }
 
-function confirmRemove(view, name) {
-  const dialog = $("#remove");
-  $("h2", dialog).textContent = `Remove ${name}?`;
-  $(".danger", dialog).textContent = `Remove ${name}`;
+function confirmFirst(selector, title, action) {
+  const dialog = $(selector);
+  $("h2", dialog).textContent = title;
   dialog.returnValue = "";
-  dialog.onclose = () => dialog.returnValue && run(view, name, "remove", "/local");
+  dialog.onclose = () => dialog.returnValue && action();
   dialog.showModal();
 }
 

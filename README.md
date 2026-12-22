@@ -42,6 +42,7 @@ Hafen keeps the port from the compose file if it is free. Otherwise it changes t
 | Restart | `docker compose up -d --force-recreate` |
 | Update | `git pull --ff-only`, `docker compose build --pull`, `docker compose up -d` |
 | HTTPS | `tailscale serve --bg --yes --https=<https_port> http://127.0.0.1:<port>`, or `off` |
+| Public | `tailscale funnel --bg --yes --https=<https_port> http://127.0.0.1:<port>`, or `serve` again to take it back |
 | Remove | Turns HTTPS off, `docker compose down`, then takes the app out of `hafen.toml` |
 | Credentials | Edits `.env`, then `docker compose up -d` |
 
@@ -52,6 +53,10 @@ Remove keeps the folder, `.env` and all volumes. If a step fails, the app stays 
 RAM and CPU come from `docker stats`. 100 % CPU is one core. The total covers all running containers, also those Hafen does not manage.
 
 Before `.env` is changed, the old one is copied to `backups` next to `hafen.toml`. The copies hold your secrets and are not cleaned up.
+
+## Public apps
+
+"Public" opens an app to the whole internet with Tailscale Funnel. It only works if `https_port` is 443, 8443 or 10000, so for three apps at most, and Funnel has to be allowed in your tailnet. Only use it for apps with their own login. Never make Hafen itself public.
 
 "Start with Windows" is in the settings. Turn on "Start Docker Desktop when you sign in" in Docker Desktop too.
 
@@ -65,6 +70,6 @@ Hafen only listens on `127.0.0.1`. Set a password in the settings, then share it
 tailscale serve --bg --https=443 http://127.0.0.1:4700
 ```
 
-Other devices can do everything except adding or removing apps and changing settings.
+Other devices can do everything except adding or removing apps, making them public and changing settings.
 
 Browsers send cookies to every port of a machine, so apps served on this PC also receive the session cookie of Hafen. Only run apps you trust.
