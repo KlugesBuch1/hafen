@@ -1,4 +1,11 @@
-use std::{collections::BTreeMap, fs, io::ErrorKind, path::PathBuf, sync::Arc, time::SystemTime};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::SystemTime,
+};
 
 use axum::{
     Json, Router,
@@ -18,13 +25,71 @@ use crate::{
     tailscale::{self, Https, Serve},
 };
 
-type Apps = Arc<Vec<Arc<Entry>>>;
+type Apps = Arc<Registry>;
 type Error = (StatusCode, String);
 
 struct Entry {
     app: App,
-    job: Job,
+    job: Arc<Job>,
     backups: PathBuf,
+}
+
+/// The apps of hafen.toml, read again whenever the file changes.
+pub struct Registry {
+    path: PathBuf,
+    loaded: Mutex<Loaded>,
+}
+
+#[derive(Default)]
+struct Loaded {
+    modified: Option<SystemTime>,
+    entries: Vec<Arc<Entry>>,
+    error: Option<String>,
+}
+
+impl Registry {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            loaded: Mutex::default(),
+        }
+    }
+
+    fn entries(&self) -> (Vec<Arc<Entry>>, Option<String>) {
+        let mut loaded = self.loaded.lock().unwrap();
+        let modified = fs::metadata(&self.path)
+            .and_then(|meta| meta.modified())
+            .ok();
+        if modified.is_none() || modified != loaded.modified {
+            loaded.modified = modified;
+            match Config::load(&self.path) {
+                Ok(config) => {
+                    loaded.entries = config
+                        .apps
+                        .into_iter()
+                        .map(|app| self.entry(app, &loaded.entries))
+                        .collect();
+                    loaded.error = None;
+                }
+                Err(error) => loaded.error = Some(error),
+            }
+        }
+        (loaded.entries.clone(), loaded.error.clone())
+    }
+
+    fn entry(&self, app: App, old: &[Arc<Entry>]) -> Arc<Entry> {
+        // an action may still be running while the file is edited
+        let job = old
+            .iter()
+            .find(|entry| entry.app.name == app.name)
+            .map(|entry| entry.job.clone());
+        let backups = self.path.with_file_name("backups").join(&app.name);
+        Arc::new(Entry {
+            app,
+            job: job.unwrap_or_default(),
+            backups,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -39,29 +104,23 @@ struct AppInfo {
     action_error: Option<String>,
 }
 
-pub fn router(config: Config, backups: PathBuf) -> Router {
-    let entry = |app: App| {
-        Arc::new(Entry {
-            backups: backups.join(&app.name),
-            app,
-            job: Job::default(),
-        })
-    };
-    let apps = config.apps.into_iter().map(entry).collect();
+pub fn router(apps: Apps) -> Router {
     Router::new()
         .route("/api/apps", get(list))
         .route("/api/apps/{name}/output", get(output))
         .route("/api/apps/{name}/logs", get(logs))
         .route("/api/apps/{name}/env", get(read_env).post(save_env))
         .route("/api/apps/{name}/{action}", post(run_action))
-        .with_state(Arc::new(apps))
+        .with_state(apps)
 }
 
 fn find(apps: &Apps, name: &str) -> Result<Arc<Entry>, Error> {
-    let entry = apps.iter().find(|entry| entry.app.name == name);
-    entry
-        .cloned()
-        .ok_or((StatusCode::NOT_FOUND, "no such app".into()))
+    let entry = apps
+        .entries()
+        .0
+        .into_iter()
+        .find(|entry| entry.app.name == name);
+    entry.ok_or((StatusCode::NOT_FOUND, "no such app".into()))
 }
 
 fn begin(entry: &Entry, action: &str) -> Result<(), Error> {
@@ -99,12 +158,21 @@ async fn info(entry: Arc<Entry>, serve: Arc<Result<Serve, String>>) -> AppInfo {
     }
 }
 
-async fn list(State(apps): State<Apps>) -> Json<Vec<AppInfo>> {
+#[derive(Serialize)]
+struct AppList {
+    apps: Vec<AppInfo>,
+    error: Option<String>,
+}
+
+async fn list(State(apps): State<Apps>) -> Json<AppList> {
+    let (entries, error) = apps.entries();
     let serve = Arc::new(tailscale::serve().await);
-    let infos = apps.iter().map(|entry| info(entry.clone(), serve.clone()));
+    let infos = entries
+        .iter()
+        .map(|entry| info(entry.clone(), serve.clone()));
     let mut infos = infos.collect::<JoinSet<_>>().join_all().await;
-    infos.sort_by_key(|info| apps.iter().position(|entry| entry.app.name == info.name));
-    Json(infos)
+    infos.sort_by_key(|info| entries.iter().position(|entry| entry.app.name == info.name));
+    Json(AppList { apps: infos, error })
 }
 
 fn in_git_repo(folder: &std::path::Path) -> bool {
@@ -302,6 +370,37 @@ mod tests {
             .iter()
             .map(|step| step.join(" "))
             .collect()
+    }
+
+    #[test]
+    fn reads_the_file_again_when_it_changes() {
+        let dir = std::env::temp_dir().join(format!("hafen-reload-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hafen.toml");
+        let write = |text: &str, age: u64| {
+            fs::write(&path, text).unwrap();
+            let time = SystemTime::now() - std::time::Duration::from_secs(age);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+        let app = "[[apps]]\nname = 'one'\nfolder = '.'\nport = 1\nhttps_port = 1\n";
+        let registry = Registry::new(path.clone());
+        assert!(registry.entries().1.is_some());
+        write(app, 30);
+        let (entries, error) = registry.entries();
+        assert_eq!((entries.len(), error), (1, None));
+        assert!(entries[0].job.begin("start"));
+        write("broken", 20);
+        let (entries, error) = registry.entries();
+        assert!(entries.len() == 1 && error.is_some());
+        write(app, 10);
+        let (entries, error) = registry.entries();
+        assert!(error.is_none() && entries[0].job.state().running);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

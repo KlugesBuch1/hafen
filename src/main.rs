@@ -84,7 +84,7 @@ async fn serve(path: &Path) -> Result<(), String> {
         .route("/api/login", post(auth::login))
         .route("/api/logout", post(auth::logout))
         .with_state(auth.clone())
-        .merge(api::router(config, path.with_file_name("backups")))
+        .merge(api::router(Arc::new(api::Registry::new(path.into()))))
         .layer(middleware::from_fn_with_state(auth, auth::guard));
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await

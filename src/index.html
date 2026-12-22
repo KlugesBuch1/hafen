@@ -326,9 +326,15 @@ function render(app) {
 async function refresh() {
   if (!$("#login").hidden) return;
   try {
-    (await api("/apps")).forEach(render);
+    const { apps, error } = await api("/apps");
+    apps.forEach(render);
+    for (const [name, card] of cards) {
+      if (apps.some((app) => app.name === name)) continue;
+      card.remove();
+      cards.delete(name);
+    }
     $("#logout").hidden = false;
-    $("#error").textContent = "";
+    $("#error").textContent = error ?? "";
   } catch (e) {
     $("#error").textContent = $("#login").hidden ? "Can't load the apps: " + e.message : "";
   }
